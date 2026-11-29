@@ -195,23 +195,25 @@ function CategoryBars({ rows }: { rows: { name: string; amount: string }[] }) {
 }
 
 export default function AccountingDashboard() {
-  const { me } = useAuth()
+  const { me, branch } = useAuth()
   const business = useBusinessDay()
   const today = business.today()
   const [range, setRange] = useState<Range>('month')
-  const [branchId, setBranchId] = useState('')
+  // The branch picked at the top of the screen, or every branch together.
+  const [allBranches, setAllBranches] = useState(false)
+  const branches = me?.branches ?? []
+  const branchId = allBranches && branches.length > 1 ? '' : (branch?.id ?? '')
   const [from, to] = rangeDates(range, today)
   const { data, error } = useLoad(() => {
     const q = new URLSearchParams({ date_from: from, date_to: to })
     if (branchId) q.set('branch_id', branchId)
     return api<Dashboard>(`/fund-dashboard?${q}`)
   }, [from, to, branchId])
-  const branches = me?.branches ?? []
 
   return (
     <div className="stack accounting-page">
       <div className="board-toolbar">
-        <h1>Accounting dashboard</h1>
+        <h1>Accounting dashboard · {branchId ? branch?.name : 'All branches'}</h1>
         <div className="toolbar">
           <div className="segmented-buttons" role="group" aria-label="Period">
             {(
@@ -228,14 +230,9 @@ export default function AccountingDashboard() {
             ))}
           </div>
           {branches.length > 1 && (
-            <select aria-label="Branch" value={branchId} onChange={(e) => setBranchId(e.target.value)}>
-              <option value="">All branches</option>
-              {branches.map((b) => (
-                <option key={b.id} value={b.id}>
-                  {b.name}
-                </option>
-              ))}
-            </select>
+            <label className="check">
+              <input type="checkbox" checked={allBranches} onChange={(e) => setAllBranches(e.target.checked)} /> All branches
+            </label>
           )}
         </div>
       </div>

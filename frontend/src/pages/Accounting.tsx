@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { api, ACCOUNT_KIND_LABEL } from '../api'
 import type { FundAccount, FundCategory, FundEntryList } from '../api'
 import { useAuth, useBusinessDay } from '../auth'
@@ -22,23 +22,33 @@ const SHOWS: { value: Show; label: string }[] = [
 type Panel = null | 'out' | 'in' | 'transfer'
 
 export default function Accounting() {
-  const { branch, me, isAdmin } = useAuth()
+  const { branch, isAdmin } = useAuth()
   const business = useBusinessDay()
   const today = business.today()
   const tz = branch?.timezone ?? 'Asia/Manila'
   const [from, setFrom] = useState(addDays(today, -6))
   const [to, setTo] = useState(today)
   const [accountId, setAccountId] = useState('')
-  const [branchId, setBranchId] = useState('')
+  // The branch picked at the top of the screen.
+  const branchId = branch?.id ?? ''
   const [show, setShow] = useState<Show>('all')
   const [panel, setPanel] = useState<Panel>(null)
+  // The account filter and open form belong to the branch that was showing.
+  useEffect(() => {
+    setAccountId('')
+    setPanel(null)
+  }, [branchId])
 
-  const accounts = useLoad(() => api<FundAccount[]>('/accounts'), [])
+  const accounts = useLoad(
+    () => (branchId ? api<FundAccount[]>(`/accounts?branch_id=${branchId}`) : Promise.resolve([])),
+    [branchId],
+  )
   const categories = useLoad(() => api<FundCategory[]>('/fund-categories'), [])
   const list = useLoad(() => {
+    if (!branchId) return Promise.resolve(null)
     const q = new URLSearchParams({ date_from: from, date_to: to, show })
     if (accountId) q.set('account_id', accountId)
-    if (branchId) q.set('branch_id', branchId)
+    q.set('branch_id', branchId)
     return api<FundEntryList>(`/fund-entries?${q}`)
   }, [from, to, accountId, branchId, show])
 
@@ -49,12 +59,11 @@ export default function Accounting() {
 
   const active = (accounts.data ?? []).filter((a) => a.active)
   const total = active.reduce((s, a) => s + Number(a.balance), 0)
-  const branches = me?.branches ?? []
 
   return (
     <div className="stack accounting-page">
       <div className="board-toolbar">
-        <h1>Accounting</h1>
+        <h1>Accounting · {branch?.name}</h1>
         {isAdmin && (
           <div className="toolbar">
             <button className={panel === 'out' ? 'primary' : ''} onClick={() => setPanel(panel === 'out' ? null : 'out')}>
@@ -91,7 +100,7 @@ export default function Accounting() {
         </Card>
       )}
 
-      <DueCard today={today} onPosted={changed} />
+      <DueCard key={branchId} branchId={branchId} today={today} onPosted={changed} />
 
       <Card title={`Balances · ${pesoExact(total)}`}>
         <ErrorNote message={accounts.error} />
@@ -104,7 +113,7 @@ export default function Accounting() {
               onClick={() => setAccountId(accountId === a.id ? '' : a.id)}
             >
               <span className="muted small">
-                {ACCOUNT_KIND_LABEL[a.kind]} · {a.branch_name}
+                {ACCOUNT_KIND_LABEL[a.kind]}
               </span>
               <strong>{a.name}</strong>
               <span className={`fund-amount ${Number(a.balance) < 0 ? 'neg' : ''}`}>{pesoExact(a.balance)}</span>
@@ -149,20 +158,9 @@ export default function Accounting() {
             {(accounts.data ?? []).map((a) => (
               <option key={a.id} value={a.id}>
                 {a.name}
-                {a.branch_name ? ` · ${a.branch_name}` : ''}
               </option>
             ))}
           </select>
-          {branches.length > 1 && (
-            <select aria-label="Branch" value={branchId} onChange={(e) => setBranchId(e.target.value)}>
-              <option value="">Every branch</option>
-              {branches.map((b) => (
-                <option key={b.id} value={b.id}>
-                  {b.name}
-                </option>
-              ))}
-            </select>
-          )}
         </div>
         <ErrorNote message={list.error} />
         {list.data && (
@@ -191,7 +189,7 @@ export default function Accounting() {
             items={list.data.items}
             tz={tz}
             showAccount={!accountId}
-            showBranch={branches.length > 1 && !branchId}
+            showBranch={false}
             onChanged={changed}
           />
         )}

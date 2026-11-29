@@ -25,7 +25,6 @@ function ScheduleForm({
   onSave: (d: FundScheduleIn) => void
   onCancel?: () => void
 }) {
-  const { me } = useAuth()
   const [d, setD] = useState<FundScheduleIn>(initial)
   const here = accounts.filter(
     (a) => a.branch_id === d.branch_id && a.active && (d.kind !== 'allocation' || a.kind !== 'petty_cash'),
@@ -41,21 +40,6 @@ function ScheduleForm({
       <Field label="Name">
         <input value={d.name} onChange={(e) => setD({ ...d, name: e.target.value })} placeholder="e.g. Rent, Meralco" required />
       </Field>
-      {(me?.branches.length ?? 0) > 1 && (
-        <Field label="Branch">
-          <select
-            value={d.branch_id}
-            disabled={!!onCancel}
-            onChange={(e) => setD({ ...d, branch_id: e.target.value, account_id: '', to_account_id: null })}
-          >
-            {me?.branches.map((b) => (
-              <option key={b.id} value={b.id}>
-                {b.name}
-              </option>
-            ))}
-          </select>
-        </Field>
-      )}
       <Field label="Type">
         <select
           value={d.kind}
@@ -232,7 +216,7 @@ function ScheduleRow({
       <td>
         <strong>{s.name}</strong>
         <div className="muted small">
-          {scheduleWhat(s)} · {s.branch_name}
+          {scheduleWhat(s)}
         </div>
       </td>
       <td className="small">{every(s)}</td>
@@ -259,10 +243,22 @@ function ScheduleRow({
 
 export default function Recurring() {
   const { branch, isAdmin } = useAuth()
-  const schedules = useLoad(() => api<FundSchedule[]>('/fund-schedules'), [])
-  const accounts = useLoad(() => api<FundAccount[]>('/accounts'), [])
+  // The branch picked at the top of the screen.
+  const branchId = branch?.id ?? ''
+  const schedules = useLoad(
+    () => (branchId ? api<FundSchedule[]>(`/fund-schedules?branch_id=${branchId}`) : Promise.resolve([])),
+    [branchId],
+  )
+  const accounts = useLoad(
+    () => (branchId ? api<FundAccount[]>(`/accounts?branch_id=${branchId}`) : Promise.resolve([])),
+    [branchId],
+  )
   const categories = useLoad(() => api<FundCategory[]>('/fund-categories'), [])
-  const allocations = useLoad(() => api<FundAllocation[]>('/fund-allocations?include_closed=true'), [])
+  const allocations = useLoad(
+    () =>
+      branchId ? api<FundAllocation[]>(`/fund-allocations?include_closed=true&branch_id=${branchId}`) : Promise.resolve([]),
+    [branchId],
+  )
   const add = useAction()
   const [formKey, setFormKey] = useState(0)
 
@@ -293,7 +289,7 @@ export default function Recurring() {
 
   return (
     <div className="stack">
-      <h1>Recurring bills, refills and set-asides</h1>
+      <h1>Recurring bills, refills and set-asides · {branch?.name}</h1>
       <Card title="Every week or month">
         <p className="muted">
           Nothing is paid by itself: on each due date the entry shows as Due on the Accounting page, and an admin posts it
@@ -322,7 +318,7 @@ export default function Recurring() {
           <>
             <h3>Add one</h3>
             <ScheduleForm
-              key={formKey}
+              key={`${branchId}-${formKey}`}
               initial={blank}
               accounts={accounts.data}
               categories={categories.data}
