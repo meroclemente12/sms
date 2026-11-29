@@ -632,7 +632,7 @@ export interface FundEntryList {
   closing_balance: string | null
 }
 
-export type ScheduleKind = 'expense' | 'income' | 'transfer'
+export type ScheduleKind = 'expense' | 'income' | 'transfer' | 'allocation'
 export type Frequency = 'weekly' | 'monthly'
 
 export interface FundScheduleIn {
@@ -642,6 +642,8 @@ export interface FundScheduleIn {
   account_id: string
   to_account_id: string | null
   category_id: string | null
+  /** kind allocation: the allocation money is set aside in (account_id: kept in). */
+  allocation_id: string | null
   amount: string
   frequency: Frequency
   /** 0 = Monday ... 6 = Sunday */
@@ -659,6 +661,7 @@ export interface FundSchedule extends FundScheduleIn {
   account_name: string
   to_account_name: string | null
   category_name: string | null
+  allocation_name: string | null
   starts_on: string
   next_due: string | null
 }
@@ -683,6 +686,18 @@ export interface FundAllocation {
   put_in: string
   used: string
   balance: string
+  /** Where the money set aside is, per account (main account first). */
+  accounts: { account_id: string; account_name: string; balance: string }[]
+  /** Recurring entries that set money aside in it. */
+  recurring: {
+    schedule_id: string
+    account_name: string
+    amount: string
+    frequency: Frequency
+    weekday: number
+    day_of_month: number
+    active: boolean
+  }[]
 }
 
 export interface AllocationHistoryLine {
@@ -690,6 +705,7 @@ export interface AllocationHistoryLine {
   business_date: string
   at: string
   amount: string
+  account_name: string | null
   note: string | null
   by: string | null
   voided: boolean
