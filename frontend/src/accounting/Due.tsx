@@ -49,7 +49,7 @@ function DueRow({ d, today, onDone }: { d: FundDue; today: string; onDone: () =>
       <td>
         <strong>{s.name}</strong>
         <div className="muted small">
-          {what} · {s.branch_name}
+          {what}
         </div>
       </td>
       <td className="num">{pesoExact(s.amount)}</td>
@@ -93,8 +93,11 @@ function DueRow({ d, today, onDone }: { d: FundDue; today: string; onDone: () =>
 }
 
 /** Recurring bills and refills that are due (or overdue), waiting to be posted. */
-export function DueCard({ today, onPosted }: { today: string; onPosted: () => void }) {
-  const due = useLoad(() => api<FundDue[]>('/fund-due?days_ahead=7'), [])
+export function DueCard({ branchId, today, onPosted }: { branchId: string; today: string; onPosted: () => void }) {
+  const due = useLoad(
+    () => (branchId ? api<FundDue[]>(`/fund-due?days_ahead=7&branch_id=${branchId}`) : Promise.resolve([])),
+    [branchId],
+  )
   if (!due.data || due.data.length === 0) return <ErrorNote message={due.error} />
   return (
     <Card title={`Due · ${due.data.filter((d) => d.due_date <= today).length} now`}>

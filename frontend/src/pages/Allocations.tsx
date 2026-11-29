@@ -429,7 +429,7 @@ function NewAllocation({ accounts, onDone }: { accounts: FundAccount[]; onDone: 
           <option value="">Pick…</option>
           {usable.map((a) => (
             <option key={a.id} value={a.id}>
-              {a.name} · {a.branch_name}
+              {a.name}
             </option>
           ))}
         </select>
@@ -457,11 +457,22 @@ function NewAllocation({ accounts, onDone }: { accounts: FundAccount[]; onDone: 
 }
 
 export default function Allocations() {
-  const { isAdmin } = useAuth()
+  const { branch, isAdmin } = useAuth()
   const business = useBusinessDay()
   const [showClosed, setShowClosed] = useState(false)
-  const list = useLoad(() => api<FundAllocation[]>(`/fund-allocations?include_closed=${showClosed}`), [showClosed])
-  const accounts = useLoad(() => api<FundAccount[]>('/accounts'), [])
+  // The branch picked at the top of the screen.
+  const branchId = branch?.id ?? ''
+  const list = useLoad(
+    () =>
+      branchId
+        ? api<FundAllocation[]>(`/fund-allocations?include_closed=${showClosed}&branch_id=${branchId}`)
+        : Promise.resolve([]),
+    [showClosed, branchId],
+  )
+  const accounts = useLoad(
+    () => (branchId ? api<FundAccount[]>(`/accounts?branch_id=${branchId}`) : Promise.resolve([])),
+    [branchId],
+  )
   const categories = useLoad(() => api<FundCategory[]>('/fund-categories'), [])
   function changed() {
     void list.reload()
@@ -472,7 +483,9 @@ export default function Allocations() {
   return (
     <div className="stack">
       <div className="board-toolbar">
-        <h1>Allocations · {pesoExact(total)} set aside</h1>
+        <h1>
+          Allocations · {branch?.name} · {pesoExact(total)} set aside
+        </h1>
         <label className="check">
           <input type="checkbox" checked={showClosed} onChange={(e) => setShowClosed(e.target.checked)} /> Show closed
         </label>
