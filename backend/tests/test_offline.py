@@ -270,3 +270,13 @@ def test_branch_auto_fix_setting(world):
     assert r.status_code == 200 and r.json()["auto_fix_clashes"] is True
     r = world.client.put(f"/branches/{bid}", json=body, headers=mgr)  # left out = kept
     assert r.json()["auto_fix_clashes"] is True
+
+
+def test_offline_change_overtaken_online_says_so(world):
+    h = world.login("desk@banahaw.ph")
+    b = _book(world, h)
+    r = world.client.post(f"/bookings/{b['id']}/status/cancelled", json={}, headers=h)
+    assert r.status_code == 200
+    [res] = _sync(world, h, _op("booking.status", {"booking_id": b["id"], "to": "no_show"}))
+    assert res["outcome"] == "failed"
+    assert res["message"] == "Not done: someone else changed this booking to cancelled"

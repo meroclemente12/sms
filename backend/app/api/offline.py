@@ -59,6 +59,7 @@ from app.api.setup import (
 )
 from app.business_day import business_date, opening_hours
 from app.discounts import use_count
+from app.lifecycle import ALLOWED
 from app.models import (
     ACTIVE_STATUSES,
     Bed,
@@ -88,6 +89,8 @@ from app.scheduling import (
 )
 
 router = APIRouter(tags=["offline"])
+
+TAKEN = "Its therapist or bed was taken by the time it was sent"
 
 # A change made offline keeps the time it was made, within reason: never in the future,
 # and never more than a week back (an older clock is more likely wrong than offline).
@@ -421,6 +424,9 @@ def _apply(db: Session, staff: Staff, op: OpIn, at: datetime) -> dict | None:
     if op.kind == "booking.status":
         s = StatusOp.model_validate(p)
         b = _desk_booking(db, staff, s.booking_id)
+        if b.status != s.to and s.to not in ALLOWED[b.status]:
+            now_is = b.status.replace("_", " ")
+            raise HTTPException(409, f"Not done: someone else changed this booking to {now_is}")
         if b.status != s.to:  # already there: it was sent before, or done online too
             change_status(
                 db, staff, b, s.to, StatusIn(**s.model_dump(exclude={"booking_id", "to"})), at=at
@@ -507,7 +513,9 @@ def _create_booking(db: Session, staff: Staff, body: BookingIn, at: datetime) ->
     except HTTPException as e:
         if e.status_code not in (409, 422):
             raise
-        clash = str(e.detail)
+        # Usually the therapist or bed was taken; otherwise say what the server said.
+        taken = e.status_code == 409 or "free" in str(e.detail)
+        clash = TAKEN if taken else str(e.detail)
 
     branch = db.get(Branch, body.branch_id)
     if branch.auto_fix_clashes and not any(g.therapist_requested for g in body.guests):
@@ -731,7 +739,11 @@ def suggestions(ctx: DeskSession, booking_id: uuid.UUID) -> Suggestions:
             same.append(SlotOut(starts_at=start, pairs=[p.__dict__ for p in pairs]))
 
     branch = db.get(Branch, b.branch_id)
-    opens, closes = opening_hours(branch, business_date(branch, start))
+    day = business_date(branch, start)
+    opens, closes = opening_hours(branch, day)
+    earliest = max(opens, start - timedelta(hours=3))
+    if day == branch_today(branch):
+        earliest = max(earliest, now())  # a time already gone is no use to the guest
     found = []
     try:
         found = find_slots(
@@ -739,7 +751,7 @@ def suggestions(ctx: DeskSession, booking_id: uuid.UUID) -> Suggestions:
             b.branch_id,
             variant_id,
             _wishes(b, keep_therapist=True),
-            after=max(opens, start - timedelta(hours=3)),
+            after=earliest,
             until=closes,
             limit=60,
         )

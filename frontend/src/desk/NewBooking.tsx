@@ -194,7 +194,8 @@ export default function NewBooking({
     return [...groups.entries()]
   }, [setup.data])
 
-  const after = start.walkIn && isToday ? new Date().toISOString() : null
+  // Fixed when the panel opens: a new time on every render would restart the search.
+  const after = useMemo(() => (start.walkIn && isToday ? new Date().toISOString() : null), [start.walkIn, isToday])
 
   async function submit(e: FormEvent) {
     e.preventDefault()

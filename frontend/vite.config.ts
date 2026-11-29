@@ -61,11 +61,11 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET' || url.origin !== self.location.origin) return
   if (req.mode === 'navigate') {
     // A page: the newest from the network, or the saved app when offline.
-    event.respondWith(fetch(req).catch(() => caches.match('/', { cacheName: CACHE }).then((r) => r || Response.error())))
+    event.respondWith(fetch(req).catch(() => caches.match('/', { cacheName: CACHE, ignoreVary: true }).then((r) => r || Response.error())))
     return
   }
   event.respondWith(
-    caches.match(req, { cacheName: CACHE }).then(
+    caches.match(req, { cacheName: CACHE, ignoreVary: true, ignoreSearch: true }).then(
       (hit) =>
         hit ||
         fetch(req).then((res) => {

@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
 import { api, getToken, OfflineError, setToken, setUnauthorizedHandler } from './api'
-import { clearCache } from './offline/cache'
+import { clearCache, setCached } from './offline/cache'
 import { setLocalBranch } from './offline/local'
 import { loadOutbox, setOutboxUser } from './offline/outbox'
 import { forgetPacks, keepPackFresh } from './offline/pack'
@@ -75,6 +75,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     })
     setToken(res.access_token)
     setMe(res.user)
+    // Saved so the app can open signed in when there is no internet.
+    void setCached('/auth/me', res.user)
   }, [])
 
   const setBranchId = useCallback((id: string) => {

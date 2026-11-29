@@ -35,6 +35,8 @@ export async function refreshPack(branchId: string, load: Loader): Promise<Offli
     ...pack.boards.map((b): [string, unknown] => [`/branches/${branchId}/board?date=${b.date}&include_cancelled=false`, b]),
   ]
   for (const [path, data] of pages) await setCached(path, data, at)
+  // Petty cash: its balance and the desk's expense categories (saved as they load).
+  await Promise.all([load(`/accounts?branch_id=${branchId}`), load('/fund-categories')]).catch(() => {})
   for (const b of pack.bookings) {
     const old = await idb.get<{ at: number; data: { events?: unknown[] } }>(`get:/bookings/${b.id}`)
     // A booking opened earlier also has its history; keep that if it is as new.
