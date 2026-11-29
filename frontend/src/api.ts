@@ -1,6 +1,18 @@
 // Thin client for the Banahaw Reservations API.
+//
+// Offline: every page of data (GET) the server sends is also saved on this computer.
+// When the server cannot be reached, the saved copy is shown instead, with the changes
+// still waiting to be sent laid on top (see src/offline). Changes themselves go through
+// deskWrite(), which queues them while offline.
 
-export const API_URL: string = import.meta.env.VITE_API_URL ?? 'http://localhost:8000'
+import { setCached } from './offline/cache'
+import { localGet, localPost } from './offline/local'
+import { activeOps, setSender } from './offline/outbox'
+import type { SyncResult } from './offline/outbox'
+import { overlay, overlayBooking } from './offline/overlay'
+import { API_URL as SERVER, isNetworkError, isOffline, markOffline, markOnline } from './offline/status'
+
+export const API_URL: string = SERVER
 
 const TOKEN_KEY = 'banahaw.token'
 
@@ -29,6 +41,13 @@ export class ApiError extends Error {
   }
 }
 
+/** The server could not be reached, and this computer has nothing saved for the request. */
+export class OfflineError extends Error {
+  constructor(message = 'No internet connection. This will work again once the internet is back.') {
+    super(message)
+  }
+}
+
 let onUnauthorized: () => void = () => {}
 export function setUnauthorizedHandler(fn: () => void): void {
   onUnauthorized = fn
@@ -47,7 +66,32 @@ function messageFrom(status: number, body: unknown): string {
   return `Request failed (${status})`
 }
 
+/** POSTs that only look things up, which the desk can answer offline. */
+function readsOnly(method: string, path: string): boolean {
+  return method === 'GET' || (method === 'POST' && /^\/branches\/[^/]+\/slots$/.test(path))
+}
+
+async function offlineRead<T>(method: string, path: string, json: unknown): Promise<T> {
+  if (method === 'GET') {
+    const hit = await localGet(path)
+    if (!hit) throw new OfflineError("No internet connection, and this page wasn't saved on this computer yet.")
+    return overlay(path, hit.data as T, activeOps())
+  }
+  const answer = await localPost(path, json)
+  if (answer === undefined) throw new OfflineError()
+  return answer as T
+}
+
 export async function api<T>(path: string, init: RequestInit & { json?: unknown } = {}): Promise<T> {
+  const method = (init.method ?? 'GET').toUpperCase()
+  if (readsOnly(method, path)) {
+    // Known to be offline: answer from this computer straight away.
+    if (isOffline()) return offlineRead<T>(method, path, init.json)
+    // Booked on this computer and not sent yet: the server does not know it.
+    const own = method === 'GET' && path.match(/^\/bookings\/([^/?]+)$/)
+    if (own && activeOps().some((o) => o.kind === 'booking.create' && o.bookingId === own[1]))
+      return overlayBooking(null, own[1], activeOps()) as T
+  }
   const headers = new Headers(init.headers)
   const token = getToken()
   if (token) headers.set('Authorization', `Bearer ${token}`)
@@ -56,15 +100,31 @@ export async function api<T>(path: string, init: RequestInit & { json?: unknown 
     headers.set('Content-Type', 'application/json')
     body = JSON.stringify(init.json)
   }
-  const res = await fetch(`${API_URL}${path}`, { ...init, headers, body })
+  let res: Response
+  try {
+    res = await fetch(`${API_URL}${path}`, { ...init, headers, body })
+  } catch (e) {
+    if (!isNetworkError(e)) throw e
+    markOffline()
+    if (readsOnly(method, path)) return offlineRead<T>(method, path, init.json)
+    throw new OfflineError()
+  }
+  markOnline()
   if (res.status === 204) return undefined as T
   const data: unknown = await res.json().catch(() => null)
   if (!res.ok) {
     if (res.status === 401 && token) onUnauthorized()
     throw new ApiError(res.status, messageFrom(res.status, data))
   }
+  if (method === 'GET') {
+    void setCached(path, data)
+    return overlay(path, data as T, activeOps())
+  }
   return data as T
 }
+
+// Changes made offline are sent with the same sign-in.
+setSender(async (ops) => (await api<{ results: SyncResult[] }>('/sync', { method: 'POST', json: { ops } })).results)
 
 // --- Types mirrored from the API ------------------------------------------------------
 
@@ -97,6 +157,8 @@ export interface Branch {
   closes_at: string
   day_starts_at: string
   active: boolean
+  /** Offline booking clashes are fixed by the server when it safely can. */
+  auto_fix_clashes: boolean
 }
 
 export interface BedType {
@@ -211,7 +273,16 @@ export interface StaffUser {
 
 // --- Front desk ------------------------------------------------------------------------
 
-export type BookingStatus = 'booked' | 'confirmed' | 'checked_in' | 'in_service' | 'completed' | 'cancelled' | 'no_show'
+export type BookingStatus =
+  | 'booked'
+  | 'confirmed'
+  | 'checked_in'
+  | 'in_service'
+  | 'completed'
+  | 'cancelled'
+  | 'no_show'
+  /** Made offline; its therapist or bed was taken by the time it synced. */
+  | 'conflict'
 
 export const STATUS_LABEL: Record<BookingStatus, string> = {
   booked: 'Booked',
@@ -221,6 +292,7 @@ export const STATUS_LABEL: Record<BookingStatus, string> = {
   completed: 'Completed',
   cancelled: 'Cancelled',
   no_show: 'No-show',
+  conflict: 'Clash',
 }
 
 export type PreferredGender = 'female' | 'male'
@@ -324,6 +396,8 @@ export interface Booking {
   items: BookingItem[]
   payments: Payment[]
   events: BookingEvent[]
+  /** Changed on this computer and not sent to the server yet. */
+  unsynced?: boolean
 }
 
 export interface Span {
@@ -374,6 +448,8 @@ export interface BoardItem extends Span {
   guest_count: number
   couples: boolean
   has_notes: boolean
+  /** Booked or changed on this computer and not sent to the server yet. */
+  unsynced?: boolean
 }
 
 export interface Board {

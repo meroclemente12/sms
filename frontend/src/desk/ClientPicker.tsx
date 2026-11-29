@@ -4,6 +4,8 @@ import { api } from '../api'
 import type { Client } from '../api'
 import { ErrorNote, Field } from '../components/ui'
 import { useAction } from '../components/hooks'
+import { useAuth } from '../auth'
+import { addClient } from '../offline/desk'
 
 /** Find a client by mobile or name, or add a new one, in one box. */
 export default function ClientPicker({
@@ -108,15 +110,16 @@ function NewClient({
   const [email, setEmail] = useState('')
   const [allergies, setAllergies] = useState('')
   const { busy, error, run } = useAction()
+  const { branch } = useAuth()
 
   // A form inside the booking form would submit both, so this is a plain group.
   async function save(e?: FormEvent) {
     e?.preventDefault()
     await run(async () => {
-      const c = await api<Client>('/clients', {
-        method: 'POST',
-        json: { name, mobile: mobile || null, email: email || null, allergies: allergies || null },
-      })
+      const c = await addClient(
+        { name, mobile: mobile || null, email: email || null, allergies: allergies || null },
+        branch?.id ?? '',
+      )
       onCreated(c)
     })
   }

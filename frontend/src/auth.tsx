@@ -1,6 +1,10 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
-import { api, getToken, setToken, setUnauthorizedHandler } from './api'
+import { api, getToken, OfflineError, setToken, setUnauthorizedHandler } from './api'
+import { clearCache } from './offline/cache'
+import { setLocalBranch } from './offline/local'
+import { loadOutbox, setOutboxUser } from './offline/outbox'
+import { forgetPacks, keepPackFresh } from './offline/pack'
 import type { BranchRef, Me } from './api'
 import { businessDayOf, businessToday } from './time'
 
@@ -40,14 +44,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const logout = useCallback(() => {
     setToken(null)
     setMe(null)
+    // The next person on this computer should not see this spa's saved pages. Changes
+    // still waiting to be sent are kept, and go out when their author signs in again.
+    forgetPacks()
+    void clearCache()
   }, [])
 
   const refresh = useCallback(async () => {
     if (!getToken()) return
     try {
+      // Offline, this is the copy saved at the last sign-in check.
       setMe(await api<Me>('/auth/me'))
-    } catch {
-      logout()
+    } catch (e) {
+      // Offline with nothing saved: keep the sign-in for when the internet is back.
+      if (!(e instanceof OfflineError)) logout()
     } finally {
       setLoading(false)
     }
@@ -76,9 +86,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, [])
 
+  // Offline mode: whose changes to send, and which branch to keep ready.
+  const branches = me?.branches ?? []
+  const current = branches.find((b) => b.id === branchId) ?? branches[0] ?? null
+  const deskBranch = me && me.role !== 'accountant' ? (current?.id ?? null) : null
+  useEffect(() => {
+    void loadOutbox().then(() => setOutboxUser(me ? { id: me.id, name: me.name, tenant_id: me.tenant_id } : null))
+  }, [me])
+  useEffect(() => {
+    setLocalBranch(deskBranch)
+    keepPackFresh(deskBranch, (path) => api(path))
+  }, [deskBranch])
+
   const value = useMemo<AuthState>(() => {
-    const branches = me?.branches ?? []
-    const branch = branches.find((b) => b.id === branchId) ?? branches[0] ?? null
+    const branch = current
     return {
       me,
       loading,
@@ -93,7 +114,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       canCheckPayments: me?.role === 'admin' || me?.role === 'manager' || me?.role === 'accountant',
       canDoAccounts: me?.role === 'admin' || me?.role === 'accountant',
     }
-  }, [me, loading, branchId, setBranchId, login, logout, refresh])
+  }, [me, loading, current, setBranchId, login, logout, refresh])
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
 }

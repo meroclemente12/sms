@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { DragEvent, MouseEvent } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { api } from '../api'
 import type { Board as BoardData, BoardItem, BoardTherapist, Booking, Span } from '../api'
 import { useAuth, useBusinessDay } from '../auth'
+import { clockTherapist, moveBooking } from '../offline/desk'
+import { onSynced } from '../offline/outbox'
 import { ErrorNote, StatusBadge } from '../components/ui'
 import { useAction, useLoad } from '../components/hooks'
 import BookingDrawer from '../desk/BookingDrawer'
@@ -51,12 +54,22 @@ function readView(): View {
 export default function Board() {
   const { branch } = useAuth()
   const business = useBusinessDay()
-  const [day, setDay] = useState(() => business.today())
+  // "Needs attention" opens a booking here with ?booking=…&day=…
+  const [params, setParams] = useSearchParams()
+  const [day, setDay] = useState(() => params.get('day') ?? business.today())
   const [view, setViewState] = useState<View>(readView)
   const [gender, setGenderState] = useState<GenderFilter>(readGender)
   const [showCancelled, setShowCancelled] = useState(false)
   const [newBooking, setNewBooking] = useState<BookingStart | null>(null)
-  const [openId, setOpenId] = useState<string | null>(null)
+  const [openId, setOpenId] = useState<string | null>(() => params.get('booking'))
+  useEffect(() => {
+    const id = params.get('booking')
+    if (!id) return
+    setOpenId(id)
+    const d = params.get('day')
+    if (d) setDay(d)
+    setParams({}, { replace: true })
+  }, [params, setParams])
   const [flash, setFlash] = useState<string | null>(null)
   const move = useAction()
 
@@ -73,6 +86,9 @@ export default function Board() {
   const dayStart = board?.day_starts_at ?? business.dayStart
   const todayIn = (zone: string) => businessToday(zone, dayStart)
   const dayOf = (iso: string, zone: string) => businessDayOf(iso, zone, dayStart)
+
+  // Changes made offline were just sent: show the server's board again.
+  useEffect(() => onSynced(() => void reload()), [reload])
 
   // Keep every desk's board current: refresh every 20 s while the tab is visible.
   useEffect(() => {
@@ -165,8 +181,8 @@ export default function Board() {
 
   const clock = useAction()
   async function toggleClock(lane: Lane) {
-    const action = lane.clockedIn ? 'clock-out' : 'clock-in'
-    const ok = await clock.run(() => api(`/therapists/${lane.id}/${action}`, { method: 'POST' }))
+    if (!branch) return
+    const ok = await clock.run(() => clockTherapist(branch.id, { id: lane.id, name: lane.title }, !lane.clockedIn))
     if (ok) setFlash(`${lane.title} ${lane.clockedIn ? 'clocked out' : 'clocked in'}`)
     void reload()
   }
@@ -279,11 +295,8 @@ export default function Board() {
     const sameLane = view === 'therapists' ? d.item.therapist_id === lane.id : d.item.bed_id === lane.id
     if (sameLane && Date.parse(startsAt) === Date.parse(d.item.starts_at)) return
     const guest = view === 'therapists' ? { therapist_id: lane.id } : { bed_id: lane.id, therapist_id: d.item.therapist_id }
-    const ok = await move.run(() =>
-      api<Booking>(`/bookings/${d.item.booking_id}/reschedule`, {
-        method: 'POST',
-        json: { starts_at: startsAt, guests: [guest] },
-      }),
+    const ok = await move.run(async () =>
+      moveBooking(await api<Booking>(`/bookings/${d.item.booking_id}`), { starts_at: startsAt, guests: [guest] }),
     )
     if (ok) setFlash(`Moved ${d.item.client_name} to ${clockIn(startsAt, tz)} with ${view === 'therapists' ? lane.title : names.therapist(d.item.therapist_id)}`)
     void reload()
@@ -579,7 +592,7 @@ function BookingBlock({
   return (
     <>
       <button
-        className={`booking st-${item.status}`}
+        className={`booking st-${item.status}${item.unsynced ? ' unsynced' : ''}`}
         style={{ top, height: Math.max(height, 22) }}
         onClick={onOpen}
         draggable={draggable}
@@ -596,6 +609,12 @@ function BookingBlock({
           )}
           {item.therapist_requested && <span className="tag" title="Therapist requested">★</span>}
           {item.has_notes && <span className="tag" title="Has notes">✎</span>}
+          {item.status === 'conflict' && <span className="tag clash-tag">clash</span>}
+          {item.unsynced && (
+            <span className="tag" title="Saved on this computer. It is sent when the internet is back.">
+              not sent
+            </span>
+          )}
         </span>
         <span className="b-line small">
           {clockIn(item.starts_at, tz)}–{clockIn(item.ends_at, tz)} · {item.service_name} {item.variant_label}
@@ -629,17 +648,19 @@ function offShift(shifts: Span[], day: string, tz: string, startMin: number, end
 }
 
 function countByStatus(items: BoardItem[]) {
-  const n = { waiting: 0, here: 0, done: 0, cancelled: 0 }
+  const n = { waiting: 0, here: 0, done: 0, cancelled: 0, clash: 0 }
   for (const it of items) {
     if (it.status === 'booked' || it.status === 'confirmed') n.waiting++
     else if (it.status === 'checked_in' || it.status === 'in_service') n.here++
     else if (it.status === 'completed') n.done++
+    else if (it.status === 'conflict') n.clash++
     else n.cancelled++
   }
   const parts = [
     n.waiting && `${n.waiting} expected`,
     n.here && `${n.here} in the spa`,
     n.done && `${n.done} done`,
+    n.clash && `${n.clash} with a clash to fix`,
     n.cancelled && `${n.cancelled} cancelled or no-show`,
   ].filter(Boolean) as string[]
   return { total: items.length, parts }

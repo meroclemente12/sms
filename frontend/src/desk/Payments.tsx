@@ -4,6 +4,7 @@ import type { Booking, Payment, PaymentLineIn, PaymentMethod, PaymentStatus } fr
 import { ErrorNote, Field } from '../components/ui'
 import { useAction, useLoad } from '../components/hooks'
 import { clockIn, dayOf, dayLabel, peso } from '../time'
+import { setDiscount } from '../offline/desk'
 
 export function PaymentBadge({ status }: { status: PaymentStatus }) {
   return <span className={`badge pay-${status}`}>{PAYMENT_STATUS_LABEL[status]}</span>
@@ -177,7 +178,7 @@ function DiscountBox({ booking, onBooking }: { booking: Booking; onBooking: (b: 
           className="ghost"
           disabled={busy}
           onClick={() =>
-            void run(async () => onBooking(await api<Booking>(`/bookings/${booking.id}/discount`, { method: 'DELETE' })))
+            void run(async () => onBooking(await setDiscount(booking, null)))
           }
         >
           Remove
@@ -191,7 +192,7 @@ function DiscountBox({ booking, onBooking }: { booking: Booking; onBooking: (b: 
       onSubmit={(e) => {
         e.preventDefault()
         void run(async () => {
-          onBooking(await api<Booking>(`/bookings/${booking.id}/discount`, { method: 'PUT', json: { code: code.trim() } }))
+          onBooking(await setDiscount(booking, code.trim()))
           setCode('')
         })
       }}

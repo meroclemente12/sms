@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api } from '../api'
 import type { Booking, BookingEvent, BookingStatus, Channel, Price, Slot } from '../api'
@@ -8,6 +8,9 @@ import { useBusinessDay } from '../auth'
 import { clockIn, dayOf, longDayLabel, peso, timeIn } from '../time'
 import SlotPicker from './SlotPicker'
 import { BookingPayments, Checkout } from './Payments'
+import ClashFix from './ClashFix'
+import { editBooking, moveBooking, setBookingStatus } from '../offline/desk'
+import { onSynced, releaseHeld } from '../offline/outbox'
 import type { Names } from './SlotPicker'
 
 // Next steps the desk can take from each status (the API enforces the same rules).
@@ -22,6 +25,7 @@ const NEXT: Record<BookingStatus, { to: BookingStatus; label: string; primary?: 
   completed: [],
   cancelled: [],
   no_show: [],
+  conflict: [],
 }
 
 const MOVABLE: BookingStatus[] = ['booked', 'confirmed', 'checked_in']
@@ -42,6 +46,8 @@ export default function BookingDrawer({
   const { data: b, error, setData, reload } = useLoad(() => api<Booking>(`/bookings/${bookingId}`), [bookingId])
   const [mode, setMode] = useState<'view' | 'move' | 'edit' | 'cancel' | 'checkout'>('view')
   const action = useAction()
+  // Once its offline changes are sent, show the booking as the server has it.
+  useEffect(() => onSynced(() => void reload()), [reload])
 
   function updated(next: Booking) {
     setData(next)
@@ -49,10 +55,14 @@ export default function BookingDrawer({
     onChanged()
   }
 
-  async function setStatus(to: BookingStatus, body?: object) {
-    await action.run(async () =>
-      updated(await api<Booking>(`/bookings/${bookingId}/status/${to}`, { method: 'POST', json: body ?? {} })),
-    )
+  async function setStatus(to: BookingStatus, body?: Parameters<typeof setBookingStatus>[2]) {
+    if (!b) return
+    const clash = b.status === 'conflict'
+    await action.run(async () => {
+      updated(await setBookingStatus(b, to, body ?? {}))
+      // Cancelled instead of fixed: what waited on it (a check-in, say) is dropped.
+      if (clash) await releaseHeld(b.id, true)
+    })
   }
 
   return (
@@ -62,6 +72,11 @@ export default function BookingDrawer({
         <div className="booking-detail">
           <div className="detail-head">
             <StatusBadge status={b.status} />
+            {b.unsynced && (
+              <span className="tag" title="Saved on this computer. It is sent when the internet is back.">
+                not sent yet
+              </span>
+            )}
             <span className="muted">
               {b.channel_name} · booked {longDayLabel(dayOf(b.created_at, tz))}
             </span>
@@ -125,6 +140,16 @@ export default function BookingDrawer({
             )}
           </dl>
 
+          {b.status === 'conflict' && mode === 'view' && (
+            <ClashFix
+              booking={b}
+              tz={tz}
+              names={names}
+              onFixed={updated}
+              onCancel={() => setMode('cancel')}
+            />
+          )}
+
           {mode === 'view' && (
             <div className="status-actions">
               {NEXT[b.status].map((n) => (
@@ -143,7 +168,9 @@ export default function BookingDrawer({
                 </button>
               )}
               {MOVABLE.includes(b.status) && <button onClick={() => setMode('move')}>Change time or therapist</button>}
-              {b.status !== 'cancelled' && <button onClick={() => setMode('edit')}>Edit notes or channel</button>}
+              {b.status !== 'cancelled' && b.status !== 'conflict' && (
+                <button onClick={() => setMode('edit')}>Edit notes or channel</button>
+              )}
               {(b.status === 'booked' || b.status === 'confirmed' || b.status === 'checked_in') && (
                 <button className="danger" onClick={() => setMode('cancel')}>
                   Cancel booking
@@ -236,12 +263,7 @@ function EditForm({ booking, onBack, onSaved }: { booking: Booking; onBack: () =
           disabled={busy}
           onClick={() =>
             void run(async () =>
-              onSaved(
-                await api<Booking>(`/bookings/${booking.id}`, {
-                  method: 'PATCH',
-                  json: { channel_id: channelId, notes: notes.trim() || null },
-                }),
-              ),
+              onSaved(await editBooking(booking, { channel_id: channelId, notes: notes.trim() || null })),
             )
           }
         >
@@ -322,13 +344,10 @@ function MoveForm({
             slot &&
             void run(async () =>
               onMoved(
-                await api<Booking>(`/bookings/${booking.id}/reschedule`, {
-                  method: 'POST',
-                  json: {
-                    starts_at: slot.starts_at,
-                    variant_id: variantId,
-                    guests: slot.pairs.map((p) => ({ therapist_id: p.therapist_id, bed_id: p.bed_id })),
-                  },
+                await moveBooking(booking, {
+                  starts_at: slot.starts_at,
+                  variant_id: variantId,
+                  guests: slot.pairs.map((p) => ({ therapist_id: p.therapist_id, bed_id: p.bed_id })),
                 }),
               ),
             )
@@ -379,6 +398,12 @@ function History({ events, tz, names }: { events: BookingEvent[]; tz: string; na
 
 function eventText(e: BookingEvent, tz: string, names: Names): string {
   const p = e.payload
+  if (e.event_type === 'booking.clash_fixed') {
+    const to = p.to as { starts_at: string; therapists: string[] }
+    return `Clash fixed: ${longDayLabel(dayOf(to.starts_at, tz))} ${clockIn(to.starts_at, tz)} with ${to.therapists
+      .map((t) => names.therapist(t))
+      .join(' and ')}`
+  }
   if (e.event_type === 'booking.rescheduled') {
     const to = p.to as { starts_at: string; therapists: string[] }
     return `Moved to ${longDayLabel(dayOf(to.starts_at, tz))} ${clockIn(to.starts_at, tz)} with ${to.therapists

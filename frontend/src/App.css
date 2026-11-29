@@ -2003,3 +2003,134 @@ table.compact th {
     min-width: 560px;
   }
 }
+
+/* --- Offline mode ------------------------------------------------------------------- */
+
+:root {
+  --warn-bg: #fff4dc;
+  --warn-ink: #6b4a00;
+  --clash-bg: #fde7e4;
+  --clash-ink: #8a1c12;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --warn-bg: #3a2f14;
+    --warn-ink: #f5d58a;
+    --clash-bg: #3d1d1a;
+    --clash-ink: #f8b4ab;
+  }
+}
+
+.offline-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  padding: 8px 16px;
+  background: var(--on);
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+}
+
+.offline-bar.offline {
+  background: var(--warn-bg);
+  color: var(--warn-ink);
+}
+
+.offline-count {
+  white-space: nowrap;
+}
+
+.attention-btn {
+  margin-left: auto;
+  background: var(--clash-bg);
+  color: var(--clash-ink);
+  border: 1px solid color-mix(in srgb, var(--clash-ink) 30%, transparent);
+  border-radius: 999px;
+  padding: 3px 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.attention-list {
+  list-style: none;
+  padding: 0;
+  margin: 8px 0 16px;
+  display: grid;
+  gap: 8px;
+}
+
+.attention-list > li {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  justify-content: space-between;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 10px 12px;
+  background: var(--surface);
+}
+
+.attention-list p {
+  margin: 4px 0 0;
+}
+
+.clash-problems {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  color: var(--clash-ink);
+  font-size: 13px;
+}
+
+.st-conflict {
+  background: var(--clash-bg);
+  color: var(--clash-ink);
+}
+
+.booking.st-conflict {
+  border: 2px dashed var(--clash-ink);
+}
+
+.booking .clash-tag {
+  font-weight: 700;
+}
+
+.booking.unsynced {
+  outline: 2px dashed color-mix(in srgb, currentColor 45%, transparent);
+  outline-offset: -3px;
+}
+
+.clash {
+  border: 1px solid color-mix(in srgb, var(--clash-ink) 35%, transparent);
+  background: var(--clash-bg);
+  color: var(--ink);
+  border-radius: var(--radius);
+  padding: 12px;
+  margin: 8px 0 12px;
+}
+
+.clash h3 {
+  margin: 0 0 4px;
+  color: var(--clash-ink);
+}
+
+.clash-options {
+  display: grid;
+  gap: 6px;
+  margin: 10px 0;
+}
+
+.clash-choice {
+  text-align: left;
+  white-space: normal;
+}
+
+.wide-check {
+  flex-basis: 100%;
+  flex-wrap: wrap;
+}
+
+.wide-check .field-hint {
+  flex-basis: 100%;
+  margin-left: 24px;
+}
