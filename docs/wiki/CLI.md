@@ -9,6 +9,15 @@ python -m app.cli <command> ...               # inside the Docker image / Render
 
 They use `DATABASE_URL` like the API.
 
+## `clean-uploads`
+
+Deletes photo uploads that were started more than a day ago but never finished (or
+whose file was refused), with their files. Safe to run any time.
+
+```bash
+python -m app.cli clean-uploads
+```
+
 ## `create-tenant`
 
 Creates a spa, its default booking channels (Phone call, Email, Walk-in) and its

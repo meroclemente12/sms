@@ -137,6 +137,20 @@ are on [[Bookings and Scheduling]], [[Payments and Discounts]], [[Therapist Pay]
 | POST | `/fund-transfers` | admin | Move money between two accounts, e.g. refill petty cash from BPI, or deposit cash at the bank |
 | POST | `/fund-transactions/{transaction_id}/void` | any signed-in user | Void an entry with a reason (admin; desk roles: own petty cash entry today) |
 
+## `attachments.py`
+
+| Method | Path | Role | Summary |
+| --- | --- | --- | --- |
+| GET | `/attachments/config` | any signed-in user | Whether storage is set up, size limit, allowed types |
+| GET | `/attachments?owner_type=&owner_id=` | whoever can see the payment / entry | Its files with view links (5 minutes); `include_removed=true` also lists removed and replaced ones |
+| POST | `/attachments` | whoever can see it | Start an upload: checks type and size, returns an upload link (15 minutes). `id` from the device makes a retry safe; `replaces_id` + `note` replaces a file |
+| POST | `/attachments/{id}/done` | the uploader | The file was sent: checks size and real type, then shows it |
+| POST | `/attachments/{id}/remove` | uploader, branch manager, admin | Remove with a note (kept, marked removed). Refused once the payment is verified or the entry voided |
+| PUT/GET | `/attachment-files/{token}` | link holder | Local storage only (development): upload / view by signed link |
+
+`EntryOut` (ledger) and `PaymentOut` carry `attachments`, the number of files.
+`PaymentIn` takes an optional `id` chosen by the desk.
+
 ## `fund_plans.py`
 
 | Method | Path | Role | Summary |

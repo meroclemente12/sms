@@ -854,6 +854,57 @@ class FundAllocationMove(Base):
     )
 
 
+# --- Attachments ---------------------------------------------------------------------
+
+
+class AttachmentStatus(enum.StrEnum):
+    # The upload link was handed out; the file may not have arrived yet.
+    uploading = "uploading"
+    # The file arrived and was checked.
+    ready = "ready"
+
+
+class Attachment(TimestampMixin, Base):
+    """A photo (receipt, proof of transfer) or PDF attached to a guest payment or a ledger
+    entry (petty cash, bill, transfer, payout). The file itself is in storage (see
+    app.storage) under ``object_key``; this row says whose it is and who may see it.
+
+    Nothing is deleted: a removed or replaced file stays, with who removed it and why.
+    Once the payment is verified (or the entry voided) the files are locked: they can
+    only be replaced, with a note, and the original is kept."""
+
+    __tablename__ = "attachments"
+    __table_args__ = (
+        CheckConstraint(
+            "num_nonnulls(payment_id, fund_transaction_id) = 1", name="attachment_one_owner"
+        ),
+        CheckConstraint("size_bytes > 0", name="attachment_size_positive"),
+        _enum_check("status", AttachmentStatus),
+    )
+
+    id: Mapped[uuid.UUID] = _pk()
+    tenant_id: Mapped[uuid.UUID] = _tenant_fk()
+    branch_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("branches.id"), index=True)
+    payment_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("payments.id", ondelete="CASCADE"), index=True
+    )
+    fund_transaction_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("fund_transactions.id", ondelete="CASCADE"), index=True
+    )
+    object_key: Mapped[str] = mapped_column(String(300), unique=True)
+    content_type: Mapped[str] = mapped_column(String(100))
+    size_bytes: Mapped[int] = mapped_column(Integer)
+    filename: Mapped[str | None] = mapped_column(String(200))
+    status: Mapped[str] = mapped_column(String(20), default=AttachmentStatus.uploading)
+    uploaded_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
+    uploaded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # This file replaces an earlier one (which is then marked removed).
+    replaces_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("attachments.id"))
+    removed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    removed_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
+    remove_note: Mapped[str | None] = mapped_column(Text)
+
+
 # --- Access --------------------------------------------------------------------------
 
 

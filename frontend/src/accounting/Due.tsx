@@ -1,12 +1,14 @@
 import { useState } from 'react'
 import type { FormEvent } from 'react'
 import { api } from '../api'
-import type { FundDue } from '../api'
+import type { FundDue, FundEntry } from '../api'
 import { useAuth } from '../auth'
 import { Card, ErrorNote } from '../components/ui'
 import { useAction, useLoad } from '../components/hooks'
 import { dayLabel, pesoExact } from '../time'
 import { scheduleWhat } from './every'
+import { PhotoPicker } from '../attachments/Attachments'
+import { attachAll } from '../attachments/queue'
 
 function DueRow({ d, today, onDone }: { d: FundDue; today: string; onDone: () => void }) {
   const { isAdmin } = useAuth()
@@ -14,13 +16,24 @@ function DueRow({ d, today, onDone }: { d: FundDue; today: string; onDone: () =>
   const [amount, setAmount] = useState(d.schedule.amount)
   const [day, setDay] = useState(today)
   const [reference, setReference] = useState('')
-  const { busy, error, run } = useAction()
+  const [photos, setPhotos] = useState<File[]>([])
+  const { busy, error, run, setError } = useAction()
   const s = d.schedule
 
   async function post(e: FormEvent) {
     e.preventDefault()
     const json = { due_date: d.due_date, amount, business_date: day, reference: reference.trim() || null }
-    if (await run(() => api(`/fund-schedules/${s.id}/post`, { method: 'POST', json }))) onDone()
+    let rows: FundEntry[] = []
+    if (await run(async () => void (rows = await api<FundEntry[]>(`/fund-schedules/${s.id}/post`, { method: 'POST', json })))) {
+      // The bill's receipt goes on the money paid out (for a transfer, its "out" half).
+      const target = rows.find((r) => r.direction === 'out') ?? rows[0]
+      const problem = target && photos.length ? await attachAll('fund_transaction', target.id, photos) : null
+      if (problem) {
+        setError(`Posted, but a photo could not be attached: ${problem}`)
+        return
+      }
+      onDone()
+    }
   }
   async function skip() {
     if (await run(() => api(`/fund-schedules/${s.id}/skip`, { method: 'POST', json: { due_date: d.due_date } })))
@@ -64,6 +77,7 @@ function DueRow({ d, today, onDone }: { d: FundDue; today: string; onDone: () =>
             />
             <input type="date" value={day} onChange={(e) => setDay(e.target.value)} aria-label="Paid on" required />
             <input value={reference} onChange={(e) => setReference(e.target.value)} placeholder="Ref no." aria-label="Ref no." />
+            {s.kind !== 'allocation' && <PhotoPicker files={photos} onChange={setPhotos} label="Receipt" />}
             <button className="primary" disabled={busy}>
               Save
             </button>

@@ -286,13 +286,14 @@ export function setDiscount(booking: Booking, code: string | null): Promise<Book
 
 // --- Petty cash --------------------------------------------------------------------------
 
-export function pettyExpense(
+export async function pettyExpense(
   branchId: string,
   json: { account_id: string; amount: string; category_id: string | null; description: string | null; reference: string | null },
   names: { account: string; category: string; today: string },
-): Promise<unknown> {
+): Promise<{ id: string }> {
+  // The id is chosen here, so receipt photos can be attached even before it is sent.
   const body = { id: newId(), direction: 'out', business_date: null, ...json }
-  return write(
+  await write(
     () => api('/fund-transactions', { method: 'POST', json: body }),
     () =>
       queue('petty_cash.expense', branchId, body, {
@@ -302,6 +303,7 @@ export function pettyExpense(
         business_date: names.today,
       }),
   )
+  return { id: body.id }
 }
 
 /** Waiting changes for one booking (to show "not sent yet"). */

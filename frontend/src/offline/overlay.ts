@@ -187,7 +187,7 @@ export function overlayBooking(data: Booking | null, bookingId: string, ops: Op[
         if (op.payload.reason) next.cancel_reason = String(op.payload.reason)
         if (to === 'completed' && v.payments) {
           const payments: Payment[] = v.payments.map((l, i) => ({
-            id: `${op.id}:${i}`,
+            id: l.id ?? `${op.id}:${i}`,
             booking_id: b!.id,
             method_id: l.method_id,
             method_name: l.method_name,
@@ -200,6 +200,7 @@ export function overlayBooking(data: Booking | null, bookingId: string, ops: Op[
             checked_by_name: null,
             checked_at: null,
             check_note: null,
+            attachments: 0,
           }))
           next.payments = [...b.payments, ...payments]
           next.amount_paid = next.payments.reduce((s, x) => s + Number(x.amount), 0).toFixed(2)
@@ -325,6 +326,7 @@ function overlayEntries(list: FundEntryList, q: URLSearchParams, ops: Op[]): Fun
     voided: false,
     void_reason: null,
     can_void: false,
+    attachments: 0,
   }))
   const out = extra.reduce((s, e) => s + Number(e.amount), 0)
   return {

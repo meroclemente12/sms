@@ -11,6 +11,7 @@ import { BookingPayments, Checkout } from './Payments'
 import ClashFix from './ClashFix'
 import { editBooking, moveBooking, setBookingStatus } from '../offline/desk'
 import { onSynced, releaseHeld } from '../offline/outbox'
+import { attachAll } from '../attachments/queue'
 import type { Names } from './SlotPicker'
 
 // Next steps the desk can take from each status (the API enforces the same rules).
@@ -55,10 +56,10 @@ export default function BookingDrawer({
     onChanged()
   }
 
-  async function setStatus(to: BookingStatus, body?: Parameters<typeof setBookingStatus>[2]) {
-    if (!b) return
+  async function setStatus(to: BookingStatus, body?: Parameters<typeof setBookingStatus>[2]): Promise<boolean> {
+    if (!b) return false
     const clash = b.status === 'conflict'
-    await action.run(async () => {
+    return action.run(async () => {
       updated(await setBookingStatus(b, to, body ?? {}))
       // Cancelled instead of fixed: what waited on it (a check-in, say) is dropped.
       if (clash) await releaseHeld(b.id, true)
@@ -190,7 +191,13 @@ export default function BookingDrawer({
               booking={b}
               busy={action.busy}
               onCancel={() => setMode('view')}
-              onDone={(payments) => void setStatus('completed', { payments })}
+              onDone={(payments, photos) =>
+                void setStatus('completed', { payments }).then(async (ok) => {
+                  if (!ok) return
+                  const problems = (await Promise.all(photos.map((p) => attachAll('payment', p.paymentId, p.files)))).filter(Boolean)
+                  if (problems.length) action.setError(`Checked out, but a photo could not be attached: ${problems.join('; ')}`)
+                })
+              }
               onBooking={(next) => {
                 setData(next)
                 onChanged()

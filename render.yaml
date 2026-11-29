@@ -26,3 +26,13 @@ services:
         generateValue: true
       - key: SEED_DEMO
         value: "false"
+      # Receipt photos: a private Cloudflare R2 bucket (docs/deploy.md, step 6).
+      # Until these are filled in, attachments are turned off.
+      - key: R2_ACCOUNT_ID
+        sync: false
+      - key: R2_ACCESS_KEY_ID
+        sync: false
+      - key: R2_SECRET_ACCESS_KEY
+        sync: false
+      - key: R2_BUCKET
+        sync: false

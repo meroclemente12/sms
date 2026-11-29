@@ -34,6 +34,7 @@ How it works (`tests/conftest.py`):
 | `test_business_day.py` | Business dates for late-night branches |
 | `test_funds.py` | Accounts, balances, ledger, petty cash rules, transfers, void |
 | `test_fund_plans.py` | Recurring, allocations, payouts, dashboard |
+| `test_attachments.py` | Upload, checks, access, lock after verification, local storage, R2 links |
 | `test_menus.py` | Menu import |
 | `test_demo.py` | Demo seed |
 | `test_config.py` | Settings validation |

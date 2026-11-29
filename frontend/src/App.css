@@ -2134,3 +2134,104 @@ table.compact th {
   flex-basis: 100%;
   margin-left: 24px;
 }
+
+/* --- Attachments (receipt photos) ----------------------------------------------------- */
+
+.att-picker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  flex-basis: 100%;
+}
+
+.att-picked,
+.att-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.att-list {
+  flex-direction: column;
+}
+
+.att-picked li {
+  display: flex;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+.att-thumb {
+  width: 64px;
+  height: 64px;
+  object-fit: cover;
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  background: var(--off);
+  flex: none;
+}
+
+.att-doc {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.att-item {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.att-item.voided .att-thumb {
+  opacity: 0.5;
+}
+
+.att-meta {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
+button.att-button {
+  padding: 2px 8px;
+  position: relative;
+}
+
+button.att-button.has-files {
+  color: var(--ink);
+}
+
+.att-dot {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--series-out);
+}
+
+.check-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.att-meta .inline-form {
+  align-items: stretch;
+}
+
+.att-meta .inline-form input {
+  width: 100%;
+}
