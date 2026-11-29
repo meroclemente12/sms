@@ -6,6 +6,7 @@ import { useAuth } from '../auth'
 import { Card, ErrorNote } from '../components/ui'
 import { useAction, useLoad } from '../components/hooks'
 import { dayLabel, pesoExact } from '../time'
+import { scheduleWhat } from './every'
 
 function DueRow({ d, today, onDone }: { d: FundDue; today: string; onDone: () => void }) {
   const { isAdmin } = useAuth()
@@ -25,8 +26,7 @@ function DueRow({ d, today, onDone }: { d: FundDue; today: string; onDone: () =>
     if (await run(() => api(`/fund-schedules/${s.id}/skip`, { method: 'POST', json: { due_date: d.due_date } })))
       onDone()
   }
-  const what =
-    s.kind === 'transfer' ? `${s.account_name} → ${s.to_account_name}` : `${s.category_name} · ${s.account_name}`
+  const what = scheduleWhat(s)
   return (
     <tr className={d.overdue ? 'flagged' : ''}>
       <td>
@@ -84,7 +84,7 @@ export function DueCard({ today, onPosted }: { today: string; onPosted: () => vo
   if (!due.data || due.data.length === 0) return <ErrorNote message={due.error} />
   return (
     <Card title={`Due · ${due.data.filter((d) => d.due_date <= today).length} now`}>
-      <p className="muted">Recurring bills and refills for the next 7 days. Post them once paid, with the real amount.</p>
+      <p className="muted">Recurring bills, refills and set-asides for the next 7 days. Post them once paid, with the real amount.</p>
       <div className="table-scroll">
         <table className="table pay-table">
           <tbody>

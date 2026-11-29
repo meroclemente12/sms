@@ -1,23 +1,18 @@
 import { useState } from 'react'
 import type { FormEvent } from 'react'
 import { api } from '../api'
-import type { Frequency, FundAccount, FundCategory, FundSchedule, FundScheduleIn, ScheduleKind } from '../api'
+import type { Frequency, FundAccount, FundAllocation, FundCategory, FundSchedule, FundScheduleIn, ScheduleKind } from '../api'
 import { useAuth } from '../auth'
 import { Card, Empty, ErrorNote, Field } from '../components/ui'
 import { useAction, useLoad } from '../components/hooks'
 import { dayLabel, pesoExact } from '../time'
-
-const WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
-
-function every(s: Pick<FundSchedule, 'frequency' | 'weekday' | 'day_of_month'>): string {
-  if (s.frequency === 'weekly') return `Every ${WEEKDAYS[s.weekday]}`
-  return s.day_of_month >= 29 ? `Monthly on the ${s.day_of_month}th (or last day)` : `Monthly on day ${s.day_of_month}`
-}
+import { WEEKDAYS, every, scheduleWhat } from '../accounting/every'
 
 function ScheduleForm({
   initial,
   accounts,
   categories,
+  allocations,
   busy,
   onSave,
   onCancel,
@@ -25,13 +20,17 @@ function ScheduleForm({
   initial: FundScheduleIn
   accounts: FundAccount[]
   categories: FundCategory[]
+  allocations: FundAllocation[]
   busy: boolean
   onSave: (d: FundScheduleIn) => void
   onCancel?: () => void
 }) {
   const { me } = useAuth()
   const [d, setD] = useState<FundScheduleIn>(initial)
-  const here = accounts.filter((a) => a.branch_id === d.branch_id && a.active)
+  const here = accounts.filter(
+    (a) => a.branch_id === d.branch_id && a.active && (d.kind !== 'allocation' || a.kind !== 'petty_cash'),
+  )
+  const openAllocations = allocations.filter((a) => a.branch_id === d.branch_id && (!a.closed || a.id === d.allocation_id))
   const dir = d.kind === 'income' ? 'in' : 'out'
   function submit(e: FormEvent) {
     e.preventDefault()
@@ -60,14 +59,17 @@ function ScheduleForm({
       <Field label="Type">
         <select
           value={d.kind}
-          onChange={(e) => setD({ ...d, kind: e.target.value as ScheduleKind, category_id: null, to_account_id: null })}
+          onChange={(e) =>
+            setD({ ...d, kind: e.target.value as ScheduleKind, category_id: null, to_account_id: null, allocation_id: null })
+          }
         >
           <option value="expense">Bill / expense</option>
           <option value="transfer">Transfer (e.g. petty cash refill)</option>
+          <option value="allocation">Set aside in an allocation</option>
           <option value="income">Income</option>
         </select>
       </Field>
-      <Field label={d.kind === 'income' ? 'Into' : 'From'}>
+      <Field label={d.kind === 'income' ? 'Into' : d.kind === 'allocation' ? 'Kept in' : 'From'}>
         <select value={d.account_id} onChange={(e) => setD({ ...d, account_id: e.target.value })} required>
           <option value="">Pick…</option>
           {here.map((a) => (
@@ -88,6 +90,17 @@ function ScheduleForm({
                   {a.name}
                 </option>
               ))}
+          </select>
+        </Field>
+      ) : d.kind === 'allocation' ? (
+        <Field label="Allocation">
+          <select value={d.allocation_id ?? ''} onChange={(e) => setD({ ...d, allocation_id: e.target.value || null })} required>
+            <option value="">Pick…</option>
+            {openAllocations.map((a) => (
+              <option key={a.id} value={a.id}>
+                {a.name}
+              </option>
+            ))}
           </select>
         </Field>
       ) : (
@@ -163,6 +176,7 @@ function toIn(s: FundSchedule): FundScheduleIn {
     account_id: s.account_id,
     to_account_id: s.to_account_id,
     category_id: s.category_id,
+    allocation_id: s.allocation_id,
     amount: s.amount,
     frequency: s.frequency,
     weekday: s.weekday,
@@ -178,11 +192,13 @@ function ScheduleRow({
   s,
   accounts,
   categories,
+  allocations,
   onDone,
 }: {
   s: FundSchedule
   accounts: FundAccount[]
   categories: FundCategory[]
+  allocations: FundAllocation[]
   onDone: () => void
 }) {
   const { isAdmin } = useAuth()
@@ -202,6 +218,7 @@ function ScheduleRow({
             initial={toIn(s)}
             accounts={accounts}
             categories={categories}
+            allocations={allocations}
             busy={busy}
             onSave={(d) => void save(d)}
             onCancel={() => setEditing(false)}
@@ -215,8 +232,7 @@ function ScheduleRow({
       <td>
         <strong>{s.name}</strong>
         <div className="muted small">
-          {s.kind === 'transfer' ? `${s.account_name} → ${s.to_account_name}` : `${s.category_name} · ${s.account_name}`} ·{' '}
-          {s.branch_name}
+          {scheduleWhat(s)} · {s.branch_name}
         </div>
       </td>
       <td className="small">{every(s)}</td>
@@ -246,6 +262,7 @@ export default function Recurring() {
   const schedules = useLoad(() => api<FundSchedule[]>('/fund-schedules'), [])
   const accounts = useLoad(() => api<FundAccount[]>('/accounts'), [])
   const categories = useLoad(() => api<FundCategory[]>('/fund-categories'), [])
+  const allocations = useLoad(() => api<FundAllocation[]>('/fund-allocations?include_closed=true'), [])
   const add = useAction()
   const [formKey, setFormKey] = useState(0)
 
@@ -263,6 +280,7 @@ export default function Recurring() {
     account_id: '',
     to_account_id: null,
     category_id: null,
+    allocation_id: null,
     amount: '',
     frequency: 'monthly',
     weekday: 0,
@@ -275,11 +293,12 @@ export default function Recurring() {
 
   return (
     <div className="stack">
-      <h1>Recurring bills and refills</h1>
+      <h1>Recurring bills, refills and set-asides</h1>
       <Card title="Every week or month">
         <p className="muted">
           Nothing is paid by itself: on each due date the entry shows as Due on the Accounting page, and an admin posts it
-          with the real amount, or skips it.
+          with the real amount, or skips it. A set-aside puts money into an allocation each week or month; the money stays in
+          its account.
         </p>
         <ErrorNote message={schedules.error} />
         {schedules.data && schedules.data.length === 0 && <Empty>No recurring entries yet.</Empty>}
@@ -292,6 +311,7 @@ export default function Recurring() {
                   s={s}
                   accounts={accounts.data ?? []}
                   categories={categories.data ?? []}
+                  allocations={allocations.data ?? []}
                   onDone={() => void schedules.reload()}
                 />
               ))}
@@ -306,6 +326,7 @@ export default function Recurring() {
               initial={blank}
               accounts={accounts.data}
               categories={categories.data}
+              allocations={allocations.data ?? []}
               busy={add.busy}
               onSave={(d) => void create(d)}
             />

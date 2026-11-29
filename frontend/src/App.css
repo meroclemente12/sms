@@ -1789,6 +1789,60 @@ table.compact th {
   }
 }
 
+.alloc-closed {
+  opacity: 0.8;
+}
+
+.alloc-split,
+.alloc-recurring {
+  list-style: none;
+  margin: 0 0 8px;
+  padding: 0;
+}
+
+.alloc-split li {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 0;
+  border-bottom: 1px dashed var(--line);
+}
+
+.alloc-recurring li {
+  padding: 2px 0;
+}
+
+.alloc-sources,
+.alloc-form-wide {
+  flex-basis: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.alloc-source {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: flex-end;
+}
+
+.alloc-source-remove {
+  font-size: 1.2em;
+  line-height: 1;
+}
+
+.alloc-sources-foot {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.alloc-form-note {
+  flex-basis: 100%;
+  margin: 0;
+}
+
 .alloc-history td:nth-child(-n + 3) {
   white-space: nowrap;
 }

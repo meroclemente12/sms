@@ -4,9 +4,11 @@ therapists their weekly pay out of an account.
 Recurring: a schedule never posts by itself. Each occurrence shows as Due on its date
 until an admin posts it (with the real amount) or skips it.
 
-Allocations: money set aside stays in its account. What is set aside = money put in
-(moves) minus what was paid out of it (non-voided transactions with allocation_id). The
-account's available balance is its balance minus everything set aside in it.
+Allocations: money set aside stays in the accounts it came from (one or several). What
+is set aside in an account = money put in there (moves) minus what was paid out of it
+from there (non-voided transactions with allocation_id). An account's available balance
+is its balance minus everything set aside in it. A recurring entry of kind allocation
+sets money aside each week or month; posting it adds a move, not a ledger entry.
 """
 
 from __future__ import annotations
@@ -14,7 +16,7 @@ from __future__ import annotations
 import calendar
 import uuid
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, timedelta
 from decimal import Decimal
 
@@ -23,6 +25,7 @@ from sqlalchemy.orm import Session
 
 from app.funds import ZERO, FundError, balances, ensure_categories, record, transfer
 from app.models import (
+    AccountKind,
     Branch,
     Frequency,
     FundAccount,
@@ -77,6 +80,12 @@ def posted_dates(session: Session, schedule_ids: list[uuid.UUID]) -> dict[uuid.U
         )
     ):
         out[sid].add(due)
+    for sid, due in session.execute(
+        select(FundAllocationMove.schedule_id, FundAllocationMove.due_date).where(
+            FundAllocationMove.schedule_id.in_(schedule_ids)
+        )
+    ):
+        out[sid].add(due)
     return out
 
 
@@ -89,6 +98,17 @@ class Due:
 def due_items(session: Session, schedules: list[FundSchedule], until: date) -> list[Due]:
     """Occurrences up to ``until`` that are neither posted nor skipped, oldest first."""
     active = [s for s in schedules if s.active]
+    alloc_ids = [s.allocation_id for s in active if s.allocation_id]
+    if alloc_ids:
+        # Nothing is due for an allocation that is closed.
+        closed = set(
+            session.scalars(
+                select(FundAllocation.id).where(
+                    FundAllocation.id.in_(alloc_ids), FundAllocation.closed.is_(True)
+                )
+            )
+        )
+        active = [s for s in active if s.allocation_id not in closed]
     posted = posted_dates(session, [s.id for s in active])
     out = []
     for s in active:
@@ -135,6 +155,19 @@ def post_occurrence(
     links = {"schedule_id": s.id, "due_date": due_date}
     account = session.get(FundAccount, s.account_id)
     description = s.description or s.name
+    if s.kind == ScheduleKind.allocation:
+        allocation = session.get(FundAllocation, s.allocation_id)
+        put_aside(
+            session,
+            allocation,
+            amount=amount,
+            day=day,
+            note=reference or s.description or s.name,
+            user_id=user_id,
+            account_id=s.account_id,
+            links=links,
+        )
+        return []
     if s.kind == ScheduleKind.transfer:
         target = session.get(FundAccount, s.to_account_id)
         return list(
@@ -183,10 +216,15 @@ def skip_occurrence(session: Session, s: FundSchedule, due_date: date) -> None:
 class AllocationTotals:
     put_in: Decimal = ZERO  # net of releases
     used: Decimal = ZERO
+    # What is set aside in each account (money put in there minus spent from there).
+    by_account: dict[uuid.UUID, Decimal] = field(default_factory=dict)
 
     @property
     def balance(self) -> Decimal:
         return self.put_in - self.used
+
+    def left_in(self, account_id: uuid.UUID) -> Decimal:
+        return self.by_account.get(account_id, ZERO)
 
 
 def allocation_totals(
@@ -195,48 +233,87 @@ def allocation_totals(
     out = {i: AllocationTotals() for i in allocation_ids}
     if not allocation_ids:
         return out
-    for aid, total in session.execute(
-        select(FundAllocationMove.allocation_id, func.sum(FundAllocationMove.amount))
+    for aid, account_id, total in session.execute(
+        select(
+            FundAllocationMove.allocation_id,
+            FundAllocationMove.account_id,
+            func.sum(FundAllocationMove.amount),
+        )
         .where(FundAllocationMove.allocation_id.in_(allocation_ids))
-        .group_by(FundAllocationMove.allocation_id)
+        .group_by(FundAllocationMove.allocation_id, FundAllocationMove.account_id)
     ):
-        out[aid].put_in = total
-    for aid, total in session.execute(
-        select(FundTransaction.allocation_id, func.sum(FundTransaction.amount))
+        t = out[aid]
+        t.put_in += total
+        t.by_account[account_id] = t.by_account.get(account_id, ZERO) + total
+    for aid, account_id, total in session.execute(
+        select(
+            FundTransaction.allocation_id,
+            FundTransaction.account_id,
+            func.sum(FundTransaction.amount),
+        )
         .where(
             FundTransaction.allocation_id.in_(allocation_ids),
             FundTransaction.voided_at.is_(None),
             FundTransaction.direction == FundDirection.money_out,
         )
-        .group_by(FundTransaction.allocation_id)
+        .group_by(FundTransaction.allocation_id, FundTransaction.account_id)
     ):
-        out[aid].used = total
+        t = out[aid]
+        t.used += total
+        t.by_account[account_id] = t.by_account.get(account_id, ZERO) - total
     return out
 
 
 def allocated_by_account(
     session: Session, account_ids: list[uuid.UUID]
 ) -> dict[uuid.UUID, Decimal]:
-    """Money set aside (and not used yet) in each account."""
+    """Money set aside (and not used yet) in each account, over all allocations."""
     out = {a: ZERO for a in account_ids}
     if not account_ids:
         return out
-    rows = list(
-        session.execute(
-            select(FundAllocation.id, FundAllocation.account_id).where(
-                FundAllocation.account_id.in_(account_ids)
-            )
+    held: dict[tuple[uuid.UUID, uuid.UUID], Decimal] = defaultdict(lambda: ZERO)
+    for aid, account_id, total in session.execute(
+        select(
+            FundAllocationMove.allocation_id,
+            FundAllocationMove.account_id,
+            func.sum(FundAllocationMove.amount),
         )
-    )
-    totals = allocation_totals(session, [r[0] for r in rows])
-    for aid, account_id in rows:
-        out[account_id] += max(totals[aid].balance, ZERO)
+        .where(FundAllocationMove.account_id.in_(account_ids))
+        .group_by(FundAllocationMove.allocation_id, FundAllocationMove.account_id)
+    ):
+        held[(aid, account_id)] += total
+    for aid, account_id, total in session.execute(
+        select(
+            FundTransaction.allocation_id,
+            FundTransaction.account_id,
+            func.sum(FundTransaction.amount),
+        )
+        .where(
+            FundTransaction.account_id.in_(account_ids),
+            FundTransaction.allocation_id.is_not(None),
+            FundTransaction.voided_at.is_(None),
+            FundTransaction.direction == FundDirection.money_out,
+        )
+        .group_by(FundTransaction.allocation_id, FundTransaction.account_id)
+    ):
+        held[(aid, account_id)] -= total
+    for (_, account_id), amount in held.items():
+        out[account_id] += max(amount, ZERO)
     return out
 
 
 def available(session: Session, account: FundAccount) -> Decimal:
     bal = balances(session, [account])[account.id].balance
     return bal - allocated_by_account(session, [account.id])[account.id]
+
+
+def _source(session: Session, allocation: FundAllocation, account_id: uuid.UUID | None):
+    account = session.get(FundAccount, account_id or allocation.account_id)
+    if account is None:
+        raise FundError("Account not found")
+    if account.branch_id != allocation.branch_id:
+        raise FundError(f"{account.name} belongs to another branch")
+    return account
 
 
 def put_aside(
@@ -247,14 +324,21 @@ def put_aside(
     day: date,
     note: str | None,
     user_id: uuid.UUID | None,
+    account_id: uuid.UUID | None = None,
+    links: dict | None = None,
 ) -> FundAllocationMove:
-    """Set money aside (amount > 0) or release it back to the account (amount < 0)."""
+    """Set money aside (amount > 0) or release it back (amount < 0) in one account;
+    the allocation's main account when none is given."""
     if allocation.closed:
-        raise FundError(f"{allocation.name} is closed")
+        raise FundError(f"{allocation.name} is closed. Reopen it first.")
     if amount == 0:
         raise FundError("The amount cannot be zero")
-    account = session.get(FundAccount, allocation.account_id)
+    account = _source(session, allocation, account_id)
     if amount > 0:
+        if account.kind == AccountKind.petty_cash:
+            raise FundError("Set money aside in a bank or cash account, not petty cash")
+        if not account.active:
+            raise FundError(f"{account.name} is no longer in use")
         free = available(session, account)
         if amount > free:
             raise FundError(
@@ -262,20 +346,47 @@ def put_aside(
                 "Add money to the account first, or set aside less."
             )
     else:
-        left = allocation_totals(session, [allocation.id])[allocation.id].balance
+        left = allocation_totals(session, [allocation.id])[allocation.id].left_in(account.id)
         if -amount > left:
-            raise FundError(f"Only ₱{left:,.2f} is set aside in {allocation.name}")
+            raise FundError(
+                f"Only ₱{left:,.2f} of {allocation.name} is set aside in {account.name}"
+            )
     move = FundAllocationMove(
         tenant_id=allocation.tenant_id,
         allocation_id=allocation.id,
+        account_id=account.id,
         amount=amount,
         business_date=day,
         note=note,
         recorded_by=user_id,
+        **(links or {}),
     )
     session.add(move)
     session.flush()
     return move
+
+
+def put_aside_from(
+    session: Session,
+    allocation: FundAllocation,
+    sources: list[tuple[uuid.UUID, Decimal]],
+    *,
+    day: date,
+    note: str | None,
+    user_id: uuid.UUID | None,
+) -> list[FundAllocationMove]:
+    """Set money aside from several accounts at once: (account id, amount) pairs.
+    All or nothing: the caller rolls back if one fails."""
+    if not sources:
+        raise FundError("Add at least one account and amount")
+    if any(amount <= 0 for _, amount in sources):
+        raise FundError("Each amount must be more than zero")
+    return [
+        put_aside(
+            session, allocation, amount=amount, day=day, note=note, user_id=user_id, account_id=aid
+        )
+        for aid, amount in sources
+    ]
 
 
 def spend(
@@ -288,20 +399,22 @@ def spend(
     description: str | None,
     reference: str | None,
     user_id: uuid.UUID | None,
+    account_id: uuid.UUID | None = None,
 ) -> FundTransaction:
-    """Pay for something out of the money set aside: an expense from the allocation's
-    account that also reduces what is set aside."""
+    """Pay for something out of the money set aside: an expense from one of the accounts
+    holding it (the main account when none is given) that also reduces what is set aside."""
     if allocation.closed:
-        raise FundError(f"{allocation.name} is closed")
-    left = allocation_totals(session, [allocation.id])[allocation.id].balance
+        raise FundError(f"{allocation.name} is closed. Reopen it first.")
+    account = _source(session, allocation, account_id)
+    left = allocation_totals(session, [allocation.id])[allocation.id].left_in(account.id)
     if amount > left:
         raise FundError(
-            f"Only ₱{left:,.2f} is set aside in {allocation.name}. "
-            "Set more aside first, or pay the rest as a normal expense."
+            f"Only ₱{left:,.2f} of {allocation.name} is set aside in {account.name}. "
+            "Set more aside first, pay from another account, or pay the rest as a normal expense."
         )
     return record(
         session,
-        account=session.get(FundAccount, allocation.account_id),
+        account=account,
         direction=FundDirection.money_out,
         amount=amount,
         day=day,
@@ -317,11 +430,29 @@ def spend(
 def close_allocation(
     session: Session, allocation: FundAllocation, *, day: date, user_id: uuid.UUID | None
 ) -> None:
-    """Close it: whatever is still set aside goes back to the account."""
-    left = allocation_totals(session, [allocation.id])[allocation.id].balance
-    if left > 0:
-        put_aside(session, allocation, amount=-left, day=day, note="Closed", user_id=user_id)
+    """Close it: whatever is still set aside goes back to each account."""
+    totals = allocation_totals(session, [allocation.id])[allocation.id]
+    for account_id, left in totals.by_account.items():
+        if left > 0:
+            put_aside(
+                session,
+                allocation,
+                amount=-left,
+                day=day,
+                note="Closed",
+                user_id=user_id,
+                account_id=account_id,
+            )
     allocation.closed = True
+    session.flush()
+
+
+def reopen_allocation(session: Session, allocation: FundAllocation) -> None:
+    """Open a closed allocation again. What was released when it closed stays in the
+    accounts as free money; set it aside again if it is still meant for this."""
+    if not allocation.closed:
+        raise FundError(f"{allocation.name} is not closed")
+    allocation.closed = False
     session.flush()
 
 

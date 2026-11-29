@@ -28,6 +28,8 @@ from app.fund_plans import (
     pay_out,
     post_occurrence,
     put_aside,
+    put_aside_from,
+    reopen_allocation,
     skip_occurrence,
     spend,
     week_payouts,
@@ -86,6 +88,8 @@ class ScheduleIn(BaseModel):
     account_id: uuid.UUID
     to_account_id: uuid.UUID | None = None
     category_id: uuid.UUID | None = None
+    # kind allocation: the allocation to set money aside in (account_id: kept in)
+    allocation_id: uuid.UUID | None = None
     amount: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
     frequency: Frequency = Frequency.monthly
     weekday: int = Field(default=0, ge=0, le=6)
@@ -108,6 +112,8 @@ class ScheduleOut(BaseModel):
     to_account_name: str | None
     category_id: uuid.UUID | None
     category_name: str | None
+    allocation_id: uuid.UUID | None
+    allocation_name: str | None
     amount: Decimal
     frequency: str
     weekday: int
@@ -124,6 +130,7 @@ def _schedules_out(session: Session, rows: list[FundSchedule]) -> list[ScheduleO
         session, FundAccount, [r.account_id for r in rows] + [r.to_account_id for r in rows]
     )
     cats = _names(session, FundCategory, [r.category_id for r in rows])
+    allocs = _names(session, FundAllocation, [r.allocation_id for r in rows])
     branches = {b.id: b for b in session.scalars(select(Branch))}
     return [
         ScheduleOut(
@@ -138,6 +145,8 @@ def _schedules_out(session: Session, rows: list[FundSchedule]) -> list[ScheduleO
             to_account_name=accounts.get(r.to_account_id) if r.to_account_id else None,
             category_id=r.category_id,
             category_name=cats.get(r.category_id) if r.category_id else None,
+            allocation_id=r.allocation_id,
+            allocation_name=allocs.get(r.allocation_id) if r.allocation_id else None,
             amount=r.amount,
             frequency=r.frequency,
             weekday=r.weekday,
@@ -172,11 +181,24 @@ def _save_schedule(
     branch = _branch(session, staff, body.branch_id)
     if s.branch_id and s.branch_id != body.branch_id:
         raise HTTPException(422, "A recurring entry cannot move to another branch")
-    _branch_account(session, body.account_id, branch.id)
+    account = _branch_account(session, body.account_id, branch.id)
+    allocation_id = None
     if body.kind == ScheduleKind.transfer:
         if not body.to_account_id or body.to_account_id == body.account_id:
             raise HTTPException(422, "Pick the account the money goes to")
         _branch_account(session, body.to_account_id, branch.id)
+        category_id = None
+    elif body.kind == ScheduleKind.allocation:
+        alloc = session.get(FundAllocation, body.allocation_id) if body.allocation_id else None
+        if alloc is None:
+            raise HTTPException(422, "Pick the allocation to set money aside in")
+        if alloc.branch_id != branch.id:
+            raise HTTPException(422, f"{alloc.name} belongs to another branch")
+        if alloc.closed and alloc.id != s.allocation_id:
+            raise HTTPException(422, f"{alloc.name} is closed. Reopen it first.")
+        if account.kind == AccountKind.petty_cash:
+            raise HTTPException(422, "Set money aside in a bank or cash account, not petty cash")
+        allocation_id = alloc.id
         category_id = None
     else:
         cat = session.get(FundCategory, body.category_id) if body.category_id else None
@@ -197,6 +219,7 @@ def _save_schedule(
     s.account_id = body.account_id
     s.to_account_id = body.to_account_id if body.kind == ScheduleKind.transfer else None
     s.category_id = category_id
+    s.allocation_id = allocation_id
     s.amount = body.amount
     s.frequency = body.frequency
     s.weekday = body.weekday
@@ -315,14 +338,38 @@ def skip_schedule(ctx: AdminSession, schedule_id: uuid.UUID, body: SkipIn) -> Sc
 # --- Allocations -----------------------------------------------------------------------
 
 
+class SourceIn(BaseModel):
+    account_id: uuid.UUID
+    amount: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
+
+
 class AllocationIn(BaseModel):
+    # The main account: where new money goes unless another is picked.
     account_id: uuid.UUID
     name: str = Field(min_length=1, max_length=100)
     target_amount: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=2)
     target_date: date | None = None
     notes: str | None = Field(default=None, max_length=1000)
-    # Money to set aside right away.
+    # Money to set aside right away, from the main account...
     initial_amount: Decimal | None = Field(default=None, gt=0, max_digits=12, decimal_places=2)
+    # ...or from several accounts.
+    sources: list[SourceIn] | None = None
+
+
+class AllocationAccount(BaseModel):
+    account_id: uuid.UUID
+    account_name: str
+    balance: Decimal
+
+
+class AllocationRecurring(BaseModel):
+    schedule_id: uuid.UUID
+    account_name: str
+    amount: Decimal
+    frequency: str
+    weekday: int
+    day_of_month: int
+    active: bool
 
 
 class AllocationOut(BaseModel):
@@ -339,12 +386,43 @@ class AllocationOut(BaseModel):
     put_in: Decimal
     used: Decimal
     balance: Decimal
+    # Where the money set aside is, per account (main account first).
+    accounts: list[AllocationAccount]
+    # Recurring entries that set money aside in it.
+    recurring: list[AllocationRecurring]
 
 
 def _allocations_out(session: Session, rows: list[FundAllocation]) -> list[AllocationOut]:
     totals = allocation_totals(session, [r.id for r in rows])
-    accounts = _names(session, FundAccount, [r.account_id for r in rows])
+    schedules: dict[uuid.UUID, list[FundSchedule]] = {}
+    if rows:
+        for sch in session.scalars(
+            select(FundSchedule)
+            .where(FundSchedule.allocation_id.in_([r.id for r in rows]))
+            .order_by(FundSchedule.name)
+        ):
+            schedules.setdefault(sch.allocation_id, []).append(sch)
+    accounts = _names(
+        session,
+        FundAccount,
+        [r.account_id for r in rows]
+        + [a for t in totals.values() for a in t.by_account]
+        + [sch.account_id for lst in schedules.values() for sch in lst],
+    )
     branches = _names(session, Branch, [r.branch_id for r in rows])
+
+    def held(r: FundAllocation) -> list[AllocationAccount]:
+        by = totals[r.id].by_account
+        ids = [r.account_id] + sorted(
+            (a for a in by if a != r.account_id and by[a] != 0), key=lambda a: accounts.get(a, "")
+        )
+        return [
+            AllocationAccount(
+                account_id=a, account_name=accounts.get(a, ""), balance=by.get(a, Decimal("0.00"))
+            )
+            for a in ids
+        ]
+
     return [
         AllocationOut(
             id=r.id,
@@ -360,6 +438,19 @@ def _allocations_out(session: Session, rows: list[FundAllocation]) -> list[Alloc
             put_in=totals[r.id].put_in,
             used=totals[r.id].used,
             balance=totals[r.id].balance,
+            accounts=held(r),
+            recurring=[
+                AllocationRecurring(
+                    schedule_id=sch.id,
+                    account_name=accounts.get(sch.account_id, ""),
+                    amount=sch.amount,
+                    frequency=sch.frequency,
+                    weekday=sch.weekday,
+                    day_of_month=sch.day_of_month,
+                    active=sch.active,
+                )
+                for sch in schedules.get(r.id, [])
+            ],
         )
         for r in rows
     ]
@@ -410,12 +501,15 @@ def create_allocation(ctx: AdminSession, body: AllocationIn) -> AllocationOut:
             session.flush()
     except IntegrityError as e:
         raise HTTPException(409, "This account already has an allocation with that name") from e
+    sources = [(x.account_id, x.amount) for x in body.sources or []]
     if body.initial_amount:
+        sources.insert(0, (account.id, body.initial_amount))
+    if sources:
         try:
-            put_aside(
+            put_aside_from(
                 session,
                 a,
-                amount=body.initial_amount,
+                sources,
                 day=branch_today(session.get(Branch, a.branch_id)),
                 note="Set aside when created",
                 user_id=staff.user.id,
@@ -430,6 +524,8 @@ class AllocationEdit(BaseModel):
     target_amount: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=2)
     target_date: date | None = None
     notes: str | None = Field(default=None, max_length=1000)
+    # Change the main account (where new money goes by default).
+    account_id: uuid.UUID | None = None
 
 
 @router.put("/fund-allocations/{allocation_id}", response_model=AllocationOut)
@@ -442,6 +538,11 @@ def update_allocation(
     a.target_amount = body.target_amount
     a.target_date = body.target_date
     a.notes = (body.notes or "").strip() or None
+    if body.account_id and body.account_id != a.account_id:
+        main = _branch_account(session, body.account_id, a.branch_id)
+        if main.kind == AccountKind.petty_cash:
+            raise HTTPException(422, "Set money aside in a bank or cash account, not petty cash")
+        a.account_id = main.id
     try:
         with session.begin_nested():
             session.flush()
@@ -452,7 +553,11 @@ def update_allocation(
 
 class MoveIn(BaseModel):
     # Positive: set more aside. Negative: release it back to the account.
-    amount: Decimal = Field(max_digits=12, decimal_places=2)
+    amount: Decimal | None = Field(default=None, max_digits=12, decimal_places=2)
+    # The account it is in; default the allocation's main account.
+    account_id: uuid.UUID | None = None
+    # Or: set aside from several accounts at once (instead of amount).
+    sources: list[SourceIn] | None = None
     business_date: date | None = None
     note: str | None = Field(default=None, max_length=500)
 
@@ -462,15 +567,30 @@ def move_allocation(ctx: AdminSession, allocation_id: uuid.UUID, body: MoveIn) -
     session, staff = ctx
     a = _allocation(session, staff, allocation_id)
     day = body.business_date or branch_today(session.get(Branch, a.branch_id))
+    note = (body.note or "").strip() or None
+    if (body.amount is None) == (body.sources is None):
+        raise HTTPException(422, "Give either an amount or a list of accounts and amounts")
     try:
-        put_aside(
-            session,
-            a,
-            amount=body.amount,
-            day=day,
-            note=(body.note or "").strip() or None,
-            user_id=staff.user.id,
-        )
+        with session.begin_nested():
+            if body.sources is not None:
+                put_aside_from(
+                    session,
+                    a,
+                    [(x.account_id, x.amount) for x in body.sources],
+                    day=day,
+                    note=note,
+                    user_id=staff.user.id,
+                )
+            else:
+                put_aside(
+                    session,
+                    a,
+                    amount=body.amount,
+                    day=day,
+                    note=note,
+                    user_id=staff.user.id,
+                    account_id=body.account_id,
+                )
     except FundError as e:
         raise _err(e) from e
     return _allocations_out(session, [a])[0]
@@ -479,6 +599,8 @@ def move_allocation(ctx: AdminSession, allocation_id: uuid.UUID, body: MoveIn) -
 class SpendIn(BaseModel):
     amount: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
     category_id: uuid.UUID
+    # The account to pay from; default the allocation's main account.
+    account_id: uuid.UUID | None = None
     business_date: date | None = None
     description: str | None = Field(default=None, max_length=500)
     reference: str | None = Field(default=None, max_length=100)
@@ -502,6 +624,7 @@ def spend_allocation(ctx: AdminSession, allocation_id: uuid.UUID, body: SpendIn)
             description=(body.description or "").strip() or None,
             reference=(body.reference or "").strip() or None,
             user_id=staff.user.id,
+            account_id=body.account_id,
         )
     except FundError as e:
         raise _err(e) from e
@@ -520,11 +643,24 @@ def close(ctx: AdminSession, allocation_id: uuid.UUID) -> AllocationOut:
     return _allocations_out(session, [a])[0]
 
 
+@router.post("/fund-allocations/{allocation_id}/reopen", response_model=AllocationOut)
+def reopen(ctx: AdminSession, allocation_id: uuid.UUID) -> AllocationOut:
+    """Open a closed allocation again, to set money aside or pay from it."""
+    session, staff = ctx
+    a = _allocation(session, staff, allocation_id)
+    try:
+        reopen_allocation(session, a)
+    except FundError as e:
+        raise _err(e) from e
+    return _allocations_out(session, [a])[0]
+
+
 class HistoryLine(BaseModel):
     kind: str  # "set_aside", "released" or "spent"
     business_date: date
     at: datetime
     amount: Decimal
+    account_name: str | None = None
     note: str | None
     by: str | None
     voided: bool = False
@@ -548,12 +684,16 @@ def allocation_history(ctx: ViewerSession, allocation_id: uuid.UUID) -> list[His
         )
     )
     users = _names(session, User, [m.recorded_by for m in moves] + [t.recorded_by for t in spent])
+    accounts = _names(
+        session, FundAccount, [m.account_id for m in moves] + [t.account_id for t in spent]
+    )
     lines = [
         HistoryLine(
             kind="set_aside" if m.amount > 0 else "released",
             business_date=m.business_date,
             at=m.recorded_at,
             amount=abs(m.amount),
+            account_name=accounts.get(m.account_id),
             note=m.note,
             by=users.get(m.recorded_by),
         )
@@ -564,6 +704,7 @@ def allocation_history(ctx: ViewerSession, allocation_id: uuid.UUID) -> list[His
             business_date=t.business_date,
             at=t.recorded_at,
             amount=t.amount,
+            account_name=accounts.get(t.account_id),
             note=t.description,
             by=users.get(t.recorded_by),
             voided=t.voided_at is not None,

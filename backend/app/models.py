@@ -748,6 +748,8 @@ class ScheduleKind(enum.StrEnum):
     expense = "expense"
     income = "income"
     transfer = "transfer"
+    # Set money aside in an allocation (nothing leaves the account).
+    allocation = "allocation"
 
 
 class Frequency(enum.StrEnum):
@@ -776,10 +778,12 @@ class FundSchedule(TimestampMixin, Base):
     )
     name: Mapped[str] = mapped_column(String(100))
     kind: Mapped[str] = mapped_column(String(10), default=ScheduleKind.expense)
-    # expense: paid from; income: received in; transfer: from
+    # expense: paid from; income: received in; transfer: from; allocation: kept in
     account_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("fund_accounts.id"))
     to_account_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("fund_accounts.id"))
     category_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("fund_categories.id"))
+    # kind allocation: the allocation the money is set aside in
+    allocation_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("fund_allocations.id"))
     # The usual amount; it can be changed when posting.
     amount: Mapped[Decimal] = mapped_column(Numeric(12, 2))
     frequency: Mapped[str] = mapped_column(String(10), default=Frequency.monthly)
@@ -795,10 +799,12 @@ class FundSchedule(TimestampMixin, Base):
 
 
 class FundAllocation(TimestampMixin, Base):
-    """Money set aside inside one account for a future cost (bed maintenance, the
-    Christmas party). The money stays in the account; the account's available balance
-    is its balance minus what is set aside. The amount set aside is the sum of its
-    moves minus what was paid out of it (fund_transactions.allocation_id)."""
+    """Money set aside for a future cost (bed maintenance, the Christmas party). The
+    money stays in the accounts it came from (one or several); each account's available
+    balance is its balance minus what is set aside in it. The amount set aside in an
+    account is the sum of the moves in that account minus what was paid out of it
+    (fund_transactions.allocation_id). account_id is the main account, the default
+    for new money. A closed allocation can be reopened."""
 
     __tablename__ = "fund_allocations"
     __table_args__ = (UniqueConstraint("account_id", "name"),)
@@ -817,7 +823,8 @@ class FundAllocation(TimestampMixin, Base):
 
 
 class FundAllocationMove(Base):
-    """Money put aside into an allocation (positive) or released back (negative)."""
+    """Money put aside into an allocation (positive) or released back (negative), in one
+    account. schedule_id/due_date: posted from a recurring entry."""
 
     __tablename__ = "fund_allocation_moves"
     __table_args__ = (CheckConstraint("amount <> 0", name="move_not_zero"),)
@@ -827,7 +834,12 @@ class FundAllocationMove(Base):
     allocation_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("fund_allocations.id", ondelete="CASCADE"), index=True
     )
+    account_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("fund_accounts.id"), index=True)
     amount: Mapped[Decimal] = mapped_column(Numeric(12, 2))
+    schedule_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("fund_schedules.id", ondelete="SET NULL")
+    )
+    due_date: Mapped[date | None] = mapped_column(Date)
     business_date: Mapped[date] = mapped_column(Date)
     note: Mapped[str | None] = mapped_column(Text)
     recorded_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))

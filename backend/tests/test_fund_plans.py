@@ -349,3 +349,207 @@ def test_dashboard_totals(world, today_is_day):
     assert [x["money_out"] for x in d["days"]] == ["0", "650.00"]
     assert (d["overdue_count"], d["overdue_amount"]) == (1, "5000.00")
     assert [a["name"] for a in d["allocations"]] == ["Party"]
+
+
+def _opening(world, h, acct: dict, amount: str) -> None:
+    body = {k: acct[k] for k in ("name", "kind", "branch_id", "accepts_payments")}
+    r = world.client.put(
+        f"/accounts/{acct['id']}", json={**body, "opening_balance": amount}, headers=h
+    )
+    assert r.status_code == 200, r.text
+
+
+def test_allocation_money_from_several_accounts(world, today_is_day):
+    owner = world.login("owner@banahaw.ph")
+    accts = _accounts(world, owner)
+    bpi, cash, gcash = (accts[f"Main/{n}"] for n in ("BPI bank transfer", "Cash", "GCash"))
+    petty = accts["Main/Petty cash"]
+    _opening(world, owner, bpi, "50000")
+    _opening(world, owner, cash, "10000")
+    _opening(world, owner, gcash, "2000")
+    cats = _categories(world, owner)
+
+    # Created with money from two accounts at once.
+    r = world.client.post(
+        "/fund-allocations",
+        json={
+            "account_id": bpi["id"],
+            "name": "Bed maintenance",
+            "sources": [
+                {"account_id": bpi["id"], "amount": "8000"},
+                {"account_id": cash["id"], "amount": "3000"},
+            ],
+        },
+        headers=owner,
+    )
+    assert r.status_code == 201, r.text
+    beds = r.json()
+    assert beds["balance"] == "11000.00"
+    assert [(x["account_name"], x["balance"]) for x in beds["accounts"]] == [
+        ("BPI bank transfer", "8000.00"),
+        ("Cash", "3000.00"),
+    ]
+    url = f"/fund-allocations/{beds['id']}"
+
+    # Add more from several sources; all or nothing when one has too little.
+    r = world.client.post(
+        f"{url}/moves",
+        json={
+            "sources": [
+                {"account_id": gcash["id"], "amount": "1500"},
+                {"account_id": cash["id"], "amount": "7000.01"},
+            ]
+        },
+        headers=owner,
+    )
+    assert r.status_code == 422 and "Cash has only" in r.json()["detail"]
+    assert world.client.get(url.rsplit("/", 1)[0], headers=owner).json()[0]["balance"] == (
+        "11000.00"
+    )
+    r = world.client.post(
+        f"{url}/moves",
+        json={
+            "sources": [
+                {"account_id": gcash["id"], "amount": "1500"},
+                {"account_id": cash["id"], "amount": "2000"},
+            ],
+            "note": "Weekend sales",
+        },
+        headers=owner,
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["balance"] == "14500.00"
+    # Not into petty cash.
+    r = world.client.post(
+        f"{url}/moves", json={"amount": "100", "account_id": petty["id"]}, headers=owner
+    )
+    assert r.status_code == 422
+
+    accts = _accounts(world, owner)
+    assert accts["Main/Cash"]["allocated"] == "5000.00"
+    assert accts["Main/Cash"]["available"] == "5000.00"
+    assert accts["Main/GCash"]["allocated"] == "1500.00"
+    assert accts["Main/BPI bank transfer"]["allocated"] == "8000.00"
+
+    # Pay from the cash part; cannot pay more than what is set aside in that account.
+    spend = {"amount": "5000.01", "category_id": cats["Other expense"]["id"]}
+    r = world.client.post(f"{url}/spend", json={**spend, "account_id": cash["id"]}, headers=owner)
+    assert r.status_code == 422 and "set aside in Cash" in r.json()["detail"]
+    r = world.client.post(
+        f"{url}/spend", json={**spend, "amount": "4000", "account_id": cash["id"]}, headers=owner
+    )
+    assert r.status_code == 201 and r.json()["account_name"] == "Cash"
+    accts = _accounts(world, owner)
+    assert (accts["Main/Cash"]["balance"], accts["Main/Cash"]["allocated"]) == (
+        "6000.00",
+        "1000.00",
+    )
+    # Release from one account only.
+    r = world.client.post(
+        f"{url}/moves", json={"amount": "-1500", "account_id": gcash["id"]}, headers=owner
+    )
+    assert r.json()["balance"] == "9000.00"
+    hist = world.client.get(f"{url}/history", headers=owner).json()
+    assert ("released", "1500.00", "GCash") in {
+        (h["kind"], h["amount"], h["account_name"]) for h in hist
+    }
+
+    # Closing releases each account's part.
+    r = world.client.post(f"{url}/close", headers=owner)
+    assert r.json()["balance"] == "0.00"
+    accts = _accounts(world, owner)
+    assert {accts[f"Main/{n}"]["allocated"] for n in ("BPI bank transfer", "Cash", "GCash")} == {
+        "0.00"
+    }
+
+
+def test_reopen_closed_allocation(world, today_is_day):
+    owner = world.login("owner@banahaw.ph")
+    acct = world.login("acct@banahaw.ph")
+    bpi = _accounts(world, owner)["Main/BPI bank transfer"]
+    _opening(world, owner, bpi, "20000")
+    r = world.client.post(
+        "/fund-allocations",
+        json={"account_id": bpi["id"], "name": "Aircon", "initial_amount": "5000"},
+        headers=owner,
+    )
+    aid = r.json()["id"]
+    world.client.post(f"/fund-allocations/{aid}/close", headers=owner)
+    # Closed: nothing can be set aside.
+    r = world.client.post(f"/fund-allocations/{aid}/moves", json={"amount": "10"}, headers=owner)
+    assert r.status_code == 422 and "Reopen" in r.json()["detail"]
+    assert world.client.post(f"/fund-allocations/{aid}/reopen", headers=acct).status_code == 403
+
+    r = world.client.post(f"/fund-allocations/{aid}/reopen", headers=owner)
+    assert r.status_code == 200, r.text
+    assert not r.json()["closed"] and r.json()["balance"] == "0.00"
+    assert [a["name"] for a in world.client.get("/fund-allocations", headers=owner).json()] == [
+        "Aircon"
+    ]
+    r = world.client.post(f"/fund-allocations/{aid}/moves", json={"amount": "2000"}, headers=owner)
+    assert r.json()["balance"] == "2000.00"
+    # Reopening an open one is refused.
+    assert world.client.post(f"/fund-allocations/{aid}/reopen", headers=owner).status_code == 422
+
+
+def test_recurring_set_aside_into_allocation(world, today_is_day):
+    owner = world.login("owner@banahaw.ph")
+    accts = _accounts(world, owner)
+    bpi, cash = accts["Main/BPI bank transfer"], accts["Main/Cash"]
+    _opening(world, owner, bpi, "30000")
+    _opening(world, owner, cash, "5000")
+    party = world.client.post(
+        "/fund-allocations",
+        json={"account_id": bpi["id"], "name": "Christmas party"},
+        headers=owner,
+    ).json()
+    sched = {
+        "branch_id": str(world.a.branch.id),
+        "name": "Christmas party fund",
+        "kind": "allocation",
+        "account_id": cash["id"],
+        "allocation_id": party["id"],
+        "amount": "2500",
+        "frequency": "monthly",
+        "day_of_month": 1,
+        "starts_on": "2026-11-01",
+    }
+    # Needs an allocation.
+    r = world.client.post("/fund-schedules", json={**sched, "allocation_id": None}, headers=owner)
+    assert r.status_code == 422
+    r = world.client.post("/fund-schedules", json=sched, headers=owner)
+    assert r.status_code == 201, r.text
+    s = r.json()
+    assert s["allocation_name"] == "Christmas party" and s["next_due"] == "2026-11-01"
+
+    due = world.client.get("/fund-due", headers=owner).json()
+    assert [(d["schedule"]["name"], d["due_date"]) for d in due] == [
+        ("Christmas party fund", "2026-11-01")
+    ]
+    r = world.client.post(
+        f"/fund-schedules/{s['id']}/post", json={"due_date": "2026-11-01"}, headers=owner
+    )
+    assert r.status_code == 201 and r.json() == []  # no ledger entry: the money stays put
+    r = world.client.post(
+        f"/fund-schedules/{s['id']}/post", json={"due_date": "2026-11-01"}, headers=owner
+    )
+    assert r.status_code == 422  # already posted
+    assert world.client.get("/fund-due", headers=owner).json() == []
+
+    a = world.client.get("/fund-allocations", headers=owner).json()[0]
+    assert a["balance"] == "2500.00"
+    assert [(x["account_name"], x["balance"]) for x in a["accounts"]] == [
+        ("BPI bank transfer", "0.00"),
+        ("Cash", "2500.00"),
+    ]
+    assert [(x["account_name"], x["amount"]) for x in a["recurring"]] == [("Cash", "2500.00")]
+    accts = _accounts(world, owner)
+    assert (accts["Main/Cash"]["balance"], accts["Main/Cash"]["available"]) == (
+        "5000.00",
+        "2500.00",
+    )
+
+    # A closed allocation has nothing due.
+    world.client.post(f"/fund-allocations/{party['id']}/close", headers=owner)
+    due = world.client.get("/fund-due", params={"days_ahead": 60}, headers=owner).json()
+    assert due == []
