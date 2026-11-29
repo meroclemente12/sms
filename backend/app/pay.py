@@ -136,12 +136,18 @@ def clocked_in_today(session: Session, branch: Branch) -> dict[uuid.UUID, dateti
 
 
 def clock_in(
-    session: Session, therapist: Therapist, *, user_id: uuid.UUID | None = None
+    session: Session,
+    therapist: Therapist,
+    *,
+    user_id: uuid.UUID | None = None,
+    at: datetime | None = None,
 ) -> TherapistAttendance:
+    """Clock in now, or at ``at`` (when the desk did it offline and it syncs later)."""
     branch = session.get(Branch, therapist.branch_id)
     if not therapist.active:
         raise ClockError("This therapist is inactive")
-    today = branch_today(branch)
+    at = at or now()
+    today = business_date(branch, at)
     current = open_attendance(session, therapist.id)
     if current is not None:
         if current.work_date == today:
@@ -153,7 +159,7 @@ def clock_in(
         therapist_id=therapist.id,
         branch_id=therapist.branch_id,
         work_date=today,
-        clock_in_at=now(),
+        clock_in_at=at,
         clocked_in_by=user_id,
     )
     session.add(row)
@@ -162,16 +168,21 @@ def clock_in(
 
 
 def clock_out(
-    session: Session, therapist: Therapist, *, user_id: uuid.UUID | None = None
+    session: Session,
+    therapist: Therapist,
+    *,
+    user_id: uuid.UUID | None = None,
+    at: datetime | None = None,
 ) -> TherapistAttendance | None:
     current = open_attendance(session, therapist.id)
     if current is None:
         return None
     branch = session.get(Branch, therapist.branch_id)
-    if current.work_date != branch_today(branch):
+    at = at or now()
+    if current.work_date != business_date(branch, at):
         _close_stale(session, current, branch)
     else:
-        current.clock_out_at = now()
+        current.clock_out_at = max(current.clock_in_at, at)
     current.clocked_out_by = user_id
     session.flush()
     return current

@@ -40,6 +40,9 @@ def _mobile_key(mobile: str | None) -> str:
 
 
 class ClientIn(BaseModel):
+    id: uuid.UUID | None = Field(
+        default=None, description="Chosen by the desk, so a client sent twice is added once"
+    )
     name: str = Field(min_length=1, max_length=200)
     mobile: str | None = Field(default=None, max_length=30)
     email: str | None = Field(default=None, max_length=200)
@@ -92,7 +95,7 @@ def _check_duplicate(session, mobile: str | None, own_id: uuid.UUID | None = Non
 
 
 def _clean(body: ClientIn) -> dict:
-    data = body.model_dump()
+    data = body.model_dump(exclude={"id"})
     for k, v in data.items():
         if isinstance(v, str):
             data[k] = v.strip() or None
@@ -122,9 +125,13 @@ def search_clients(ctx: StaffSession, q: str = "", limit: int = 20) -> list[Clie
 @router.post("/clients", response_model=ClientOut, status_code=201)
 def create_client(ctx: DeskSession, body: ClientIn) -> Client:
     session, staff = ctx
+    if body.id is not None and (existing := session.get(Client, body.id)) is not None:
+        return existing
     data = _clean(body)
     _check_duplicate(session, data["mobile"])
     client = Client(tenant_id=staff.tenant_id, **data)
+    if body.id is not None:
+        client.id = body.id
     session.add(client)
     session.flush()
     return client

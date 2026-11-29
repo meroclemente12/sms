@@ -74,6 +74,9 @@ class BookingStatus(enum.StrEnum):
     completed = "completed"
     cancelled = "cancelled"
     no_show = "no_show"
+    # Made offline, and its therapist or bed was taken by the time it reached the server.
+    # It holds nothing until the desk picks another therapist, bed or time (or cancels).
+    conflict = "conflict"
 
 
 # Statuses that occupy a therapist and a bed. Cancelled and no-show free the slot.
@@ -163,6 +166,9 @@ class Branch(TimestampMixin, Base):
     # morning belong to one date, so a 1 PM to 1 AM branch keeps its night together.
     day_starts_at: Mapped[time] = mapped_column(Time, default=time(6, 0))
     active: Mapped[bool] = mapped_column(Boolean, default=True)
+    # A booking made offline that clashes when it syncs: move it to another free therapist
+    # or bed at the same time by itself, when the guest did not ask for a therapist.
+    auto_fix_clashes: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
 # --- Places --------------------------------------------------------------------------
@@ -862,6 +868,25 @@ class User(TimestampMixin, Base):
     password_hash: Mapped[str | None] = mapped_column(String(255))
     role: Mapped[str] = mapped_column(String(20), default=UserRole.front_desk)
     active: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+class SyncOp(Base):
+    """A change the front desk made offline, once the server has applied it.
+
+    The desk sends each change with its own id, and may send it again if the answer was
+    lost; a change already here is not applied twice."""
+
+    __tablename__ = "sync_ops"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    tenant_id: Mapped[uuid.UUID] = _tenant_fk()
+    user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
+    kind: Mapped[str] = mapped_column(String(40))
+    outcome: Mapped[str] = mapped_column(String(20))
+    result: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
+    # When it happened at the desk, and when it reached the server.
+    happened_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    synced_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class UserBranch(Base):
