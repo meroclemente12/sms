@@ -5,13 +5,18 @@ import { ErrorNote, Field } from '../components/ui'
 import { useAction, useLoad } from '../components/hooks'
 import { clockIn, dayOf, dayLabel, peso } from '../time'
 import { setDiscount } from '../offline/desk'
+import { newId } from '../offline/outbox'
+import { FilesButton, PhotoPicker } from '../attachments/Attachments'
 
 export function PaymentBadge({ status }: { status: PaymentStatus }) {
   return <span className={`badge pay-${status}`}>{PAYMENT_STATUS_LABEL[status]}</span>
 }
 
 // `auto`: the amount is still the rest of the bill, filled in for the desk.
-type Line = { method_id: string; amount: string; reference: string; auto?: boolean }
+type Line = { method_id: string; amount: string; reference: string; auto?: boolean; photos?: File[] }
+
+/** Photos picked at check-out, by the id given to their payment. */
+export type CheckoutPhotos = { paymentId: string; files: File[] }[]
 
 function useMethods(branchId: string) {
   return useLoad(() => api<PaymentMethod[]>(`/branches/${branchId}/payment-methods`), [branchId])
@@ -22,11 +27,14 @@ function LineFields({
   methods,
   onChange,
   onRemove,
+  onPhotos = false,
 }: {
   line: Line
   methods: PaymentMethod[]
   onChange: (l: Line) => void
   onRemove?: () => void
+  /** Offer to attach photos (check-out). */
+  onPhotos?: boolean
 }) {
   const method = methods.find((m) => m.id === line.method_id)
   return (
@@ -52,6 +60,9 @@ function LineFields({
             maxLength={100}
           />
         </Field>
+      )}
+      {onPhotos && method?.kind === 'cashless' && (
+        <PhotoPicker files={line.photos ?? []} onChange={(photos) => onChange({ ...line, photos })} label="Photo of the receipt / transfer" />
       )}
       {onRemove && (
         <button type="button" className="ghost" onClick={onRemove} aria-label="Remove this payment">
@@ -82,7 +93,7 @@ export function Checkout({
   booking: Booking
   busy: boolean
   onCancel: () => void
-  onDone: (payments: PaymentLineIn[]) => void
+  onDone: (payments: PaymentLineIn[], photos: CheckoutPhotos) => void
   /** The booking changed here (a discount code was put on or taken off). */
   onBooking: (b: Booking) => void
 }) {
@@ -126,6 +137,7 @@ export function Checkout({
           line={l}
           methods={methods}
           onChange={(x) => set(i, x)}
+          onPhotos
           onRemove={current.length > 1 ? () => setLines(current.filter((_, n) => n !== i)) : undefined}
         />
       ))}
@@ -152,7 +164,18 @@ export function Checkout({
         {paid !== due && <strong className="warn"> · {paid < due ? `${peso(String(due - paid))} short` : `${peso(String(paid - due))} over`}</strong>}
       </p>
       <div className="form-actions">
-        <button className="primary" disabled={busy || invalid} onClick={() => onDone(toJson(current))}>
+        <button
+          className="primary"
+          disabled={busy || invalid}
+          onClick={() => {
+            // Each payment gets its id here, so its photos can follow it (also offline).
+            const json = toJson(current).map((l) => ({ ...l, id: newId() }))
+            const photos = current
+              .map((l, i) => ({ paymentId: json[i].id, files: methods.find((m) => m.id === l.method_id)?.kind === 'cashless' ? (l.photos ?? []) : [] }))
+              .filter((x) => x.files.length > 0)
+            onDone(json, photos)
+          }}
+        >
           Complete
         </button>
         <button onClick={onCancel}>Back</button>
@@ -272,6 +295,13 @@ export function BookingPayments({ booking, tz, onChanged }: { booking: Booking; 
               <strong>{peso(p.amount)}</strong> {p.method_name}
               {p.reference && <span className="muted"> · ref {p.reference}</span>}
               <PaymentBadge status={p.status} />
+              <FilesButton
+                ownerType="payment"
+                ownerId={p.id}
+                count={p.attachments}
+                title={`${p.method_name} ${peso(p.amount)} · ${booking.client.name}`}
+                onChanged={onChanged}
+              />
             </div>
             <div className="muted small">
               Logged {dayLabel(dayOf(p.recorded_at, tz))} {clockIn(p.recorded_at, tz)}

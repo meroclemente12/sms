@@ -29,6 +29,7 @@ from app.api.deps import (
     StaffSession,
     ensure_branch,
 )
+from app.attachments import counts as attachment_counts
 from app.business_day import days_bounds
 from app.models import (
     Booking,
@@ -130,13 +131,16 @@ def update_method(ctx: ManagerSession, method_id: uuid.UUID, body: MethodIn) -> 
 
 
 class PaymentIn(BaseModel):
+    id: uuid.UUID | None = Field(
+        default=None, description="Chosen by the desk, so photos can be attached offline"
+    )
     method_id: uuid.UUID
     amount: Decimal = Field(gt=0, max_digits=10, decimal_places=2)
     reference: str | None = Field(default=None, max_length=100)
 
     def line(self) -> PaymentLine:
         ref = (self.reference or "").strip() or None
-        return PaymentLine(method_id=self.method_id, amount=self.amount, reference=ref)
+        return PaymentLine(method_id=self.method_id, amount=self.amount, reference=ref, id=self.id)
 
 
 class PaymentOut(BaseModel):
@@ -153,6 +157,8 @@ class PaymentOut(BaseModel):
     checked_by_name: str | None
     checked_at: datetime | None
     check_note: str | None
+    # Photos / PDFs attached (receipt, screenshot of the transfer).
+    attachments: int = 0
 
 
 class PaymentRow(PaymentOut):
@@ -197,7 +203,11 @@ def payments_for_booking(session: Session, booking_id: uuid.UUID) -> list[Paymen
         .where(Payment.booking_id == booking_id)
         .order_by(Payment.recorded_at, Payment.id)
     )
-    return [PaymentOut(**_fields(*row)) for row in rows]
+    out = [PaymentOut(**_fields(*row)) for row in rows]
+    files = attachment_counts(session, payment_ids=[p.id for p in out])
+    for p in out:
+        p.attachments = files.get(p.id, 0)
+    return out
 
 
 def _payment(session: Session, staff: Staff, payment_id: uuid.UUID) -> Payment:
@@ -209,7 +219,8 @@ def _payment(session: Session, staff: Staff, payment_id: uuid.UUID) -> Payment:
 
 def _one(session: Session, payment_id: uuid.UUID) -> PaymentOut:
     row = session.execute(_payment_query().where(Payment.id == payment_id)).one()
-    return PaymentOut(**_fields(*row))
+    files = attachment_counts(session, payment_ids=[payment_id])
+    return PaymentOut(**_fields(*row), attachments=files.get(payment_id, 0))
 
 
 @router.post("/bookings/{booking_id}/payments", response_model=PaymentOut, status_code=201)
@@ -340,6 +351,9 @@ def list_payments(
                 booking_starts_at=starts_at,
             )
         )
+    files = attachment_counts(session, payment_ids=[p.id for p in items])
+    for p in items:
+        p.attachments = files.get(p.id, 0)
     order = {
         mt.id: (mt.sort_order, mt.name)
         for mt in session.scalars(select(PaymentMethod).where(PaymentMethod.branch_id == branch_id))

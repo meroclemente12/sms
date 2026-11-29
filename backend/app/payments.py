@@ -31,6 +31,8 @@ class PaymentLine:
     method_id: uuid.UUID
     amount: Decimal
     reference: str | None = None
+    # Chosen by the desk (so photos taken offline can name the payment before it syncs).
+    id: uuid.UUID | None = None
 
 
 def _event(session: Session, payment: Payment, event_type: str, user_id, **extra) -> None:
@@ -82,8 +84,10 @@ def record_payment(
     method = _checked_line(session, booking.branch_id, line)
     if not method.active:
         raise PaymentError(f"{method.name} is no longer in use at this branch")
+    if line.id is not None and session.get(Payment, line.id) is not None:
+        raise PaymentError("This payment was already logged")
     payment = Payment(
-        id=uuid.uuid4(),
+        id=line.id or uuid.uuid4(),
         tenant_id=booking.tenant_id,
         branch_id=booking.branch_id,
         booking_id=booking.id,

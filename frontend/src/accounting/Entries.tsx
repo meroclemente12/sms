@@ -5,6 +5,7 @@ import type { FundEntry } from '../api'
 import { ErrorNote } from '../components/ui'
 import { useAction } from '../components/hooks'
 import { clockIn, dayLabel, pesoExact } from '../time'
+import { FilesButton } from '../attachments/Attachments'
 
 function what(e: FundEntry): string {
   if (e.kind === 'payment') return `Sale · ${e.client_name ?? 'Guest'}`
@@ -107,7 +108,16 @@ export function EntriesTable({
               <td className="num">{e.direction === 'in' ? pesoExact(e.amount) : ''}</td>
               <td className="num">{e.direction === 'out' ? pesoExact(e.amount) : ''}</td>
               <td className="small">{e.recorded_by_name ?? ''}</td>
-              <td className="row-actions">{e.can_void && <VoidButton e={e} onDone={onChanged} />}</td>
+              <td className="row-actions">
+                <FilesButton
+                  ownerType={e.kind === 'payment' ? 'payment' : 'fund_transaction'}
+                  ownerId={e.id}
+                  count={e.attachments}
+                  title={`${what(e)} · ${pesoExact(e.amount)}`}
+                  onChanged={onChanged}
+                />
+                {e.can_void && <VoidButton e={e} onDone={onChanged} />}
+              </td>
             </tr>
           ))}
         </tbody>

@@ -14,6 +14,7 @@ What it does today:
   quota bonus.
 - **Accounting**: fund accounts, ledger, petty cash, transfers, recurring bills,
   allocations (money set aside), salary payouts, dashboard.
+- **Receipt photos** on payments, petty cash and bills (Cloudflare R2), also offline.
 - **Business day per branch**, for branches open past midnight.
 - **Menu import** from the printed branch price lists.
 
@@ -32,6 +33,7 @@ What it does today:
 | [[Payments and Discounts]] | Check-out payments, the accountant's check, discount codes |
 | [[Therapist Pay]] | Commission, allowance, quota bonus |
 | [[Accounting]] | Accounts, ledger, petty cash, recurring, allocations, payouts, dashboard |
+| [[Attachments]] | Receipt photos and PDFs on payments and ledger entries, R2 storage, offline queue |
 | [[API Reference]] | Every endpoint and who may call it |
 | [[Frontend]] | React app structure, routes, API client |
 | [[Database Migrations]] | Alembic, the migration list, writing a new one |

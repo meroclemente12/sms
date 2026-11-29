@@ -12,6 +12,7 @@ dependencies = [
   "pydantic-settings>=2.3",
   "argon2-cffi>=25.1.0",
   "pyjwt>=2.15.1",
+  "boto3>=1.44.13",
 ]
 
 [dependency-groups]

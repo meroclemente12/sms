@@ -465,6 +465,52 @@ export interface Board {
   items: BoardItem[]
 }
 
+// --- Attachments -----------------------------------------------------------------------
+
+export type AttachmentOwner = 'payment' | 'fund_transaction'
+
+export interface Attachment {
+  id: string
+  owner_type: AttachmentOwner
+  owner_id: string
+  content_type: string
+  size_bytes: number
+  filename: string | null
+  status: 'uploading' | 'ready'
+  uploaded_by_name: string | null
+  uploaded_at: string | null
+  /** Opens the file; valid for a few minutes. */
+  url: string | null
+  replaces_id: string | null
+  removed: boolean
+  removed_at: string | null
+  removed_by_name: string | null
+  remove_note: string | null
+  can_remove: boolean
+}
+
+export interface AttachmentList {
+  items: Attachment[]
+  can_add: boolean
+  /** Why files can only be replaced now (the payment was verified...). */
+  locked_because: string | null
+  enabled: boolean
+}
+
+export interface UploadOut {
+  attachment: Attachment
+  /** PUT the file here, with these headers. Empty when the file is already in. */
+  upload_url: string
+  upload_headers: Record<string, string>
+  expires_in: number
+}
+
+export interface AttachmentConfig {
+  enabled: boolean
+  max_bytes: number
+  content_types: string[]
+}
+
 // --- Payments --------------------------------------------------------------------------
 
 export type PaymentKind = 'cash' | 'cashless'
@@ -502,6 +548,8 @@ export interface Payment {
   checked_by_name: string | null
   checked_at: string | null
   check_note: string | null
+  /** Photos / PDFs attached. */
+  attachments: number
 }
 
 export interface PaymentRow extends Payment {
@@ -530,6 +578,8 @@ export interface PaymentList {
 }
 
 export interface PaymentLineIn {
+  /** Chosen here, so photos can be attached to it (also offline). */
+  id?: string
   method_id: string
   amount: string
   reference: string | null
@@ -696,6 +746,8 @@ export interface FundEntry {
   voided: boolean
   void_reason: string | null
   can_void: boolean
+  /** Photos / PDFs attached. */
+  attachments: number
 }
 
 export interface FundEntryList {

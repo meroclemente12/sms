@@ -24,6 +24,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.deps import AdminSession, Staff, StaffSession
+from app.attachments import counts
 from app.fund_plans import allocated_by_account
 from app.funds import (
     BRANCH_ONLY_KINDS,
@@ -315,6 +316,8 @@ class EntryOut(BaseModel):
     voided: bool
     void_reason: str | None
     can_void: bool
+    # Photos / PDFs attached (receipts, proof of transfer).
+    attachments: int = 0
 
 
 class EntryList(BaseModel):
@@ -356,6 +359,11 @@ def _entries_out(
             ).all()
         )
     today = {bid: branch_today(b) for bid, b in branches.items()}
+    files = counts(
+        session,
+        payment_ids=[e.id for e in rows if e.kind == "payment"],
+        transaction_ids=[e.id for e in rows if e.kind != "payment"],
+    )
     return [
         EntryOut(
             kind=e.kind,
@@ -380,6 +388,7 @@ def _entries_out(
             voided=e.voided_at is not None,
             void_reason=e.void_reason,
             can_void=_may_void(staff, e, today),
+            attachments=files.get(e.id, 0),
         )
         for e in rows
     ]

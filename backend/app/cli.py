@@ -15,6 +15,10 @@ Load a branch's printed menu (services, packages, member and non-member prices):
 
     uv run python -m app.cli import-menu --spa banahaw --branch "The Rise" [--menu the-rise]
         [--all-therapists-can-do]
+
+Throw away photo uploads that were started but never finished (older than a day):
+
+    uv run python -m app.cli clean-uploads
 """
 
 from __future__ import annotations
@@ -61,6 +65,35 @@ def create_tenant(name: str, slug: str, admin_email: str, admin_name: str, passw
     return tenant
 
 
+def clean_uploads(older_than_hours: int = 24) -> int:
+    """Uploads that never got their file (or whose file was refused), for every spa.
+    Runs as the table owner, so row-level security does not hide other spas' rows."""
+    from datetime import UTC, datetime, timedelta
+
+    from sqlalchemy import delete
+
+    from app.models import Attachment, AttachmentStatus
+    from app.storage import get_storage
+
+    cutoff = datetime.now(UTC) - timedelta(hours=older_than_hours)
+    store = get_storage()
+    with SessionLocal() as session, session.begin():
+        stale = list(
+            session.scalars(
+                select(Attachment).where(
+                    Attachment.status == AttachmentStatus.uploading,
+                    Attachment.created_at < cutoff,
+                )
+            )
+        )
+        if store:
+            for a in stale:
+                store.delete(a.object_key)
+        if stale:
+            session.execute(delete(Attachment).where(Attachment.id.in_([a.id for a in stale])))
+    return len(stale)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="app.cli")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -79,7 +112,12 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Let every therapist at the branch do every service on the menu",
     )
+    sub.add_parser("clean-uploads", help="Remove photo uploads never finished")
     args = parser.parse_args(argv)
+
+    if args.cmd == "clean-uploads":
+        print(f"Removed {clean_uploads()} unfinished uploads.")
+        return 0
 
     if args.cmd == "seed-demo":
         from app.demo import DEMO_PASSWORD, DEMO_SLUG, seed_demo

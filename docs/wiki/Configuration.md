@@ -15,6 +15,10 @@ The API reads its settings from environment variables (or `backend/.env`) throug
 | `DEMO_PASSWORD` | `banahaw-demo` | Password for the demo users created by `seed-demo` |
 | `ADMIN_PASSWORD` | (prompted) | Lets `create-tenant` run without an interactive prompt |
 | `PORT` | `8000` | Port uvicorn listens on in the container (Render sets it) |
+| `STORAGE_BACKEND` | `auto` | Where attached photos go: `r2`, `local` (a folder on the API server, development only), `off`. `auto` picks `r2` when `R2_BUCKET` is set, else `local`, except in production where it is `off`. Production refuses `local` |
+| `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET` | (empty) | Cloudflare R2 bucket and API token for attachments. All four are needed for `r2` |
+| `LOCAL_STORAGE_DIR` | `./uploads` | Folder for `local` storage |
+| `PUBLIC_API_URL` | `http://localhost:8000` | Address the browser uses to reach the API, for `local` upload and view links |
 | `TEST_DATABASE_URL` | `postgresql+psycopg://postgres@localhost:5433/banahaw_test` | Database the tests drop and recreate |
 
 Frontend (build time, Vite):

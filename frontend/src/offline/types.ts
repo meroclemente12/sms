@@ -99,7 +99,7 @@ export interface OpView {
   blocked_until?: string
   guests?: GuestView[]
   /** booking.status to completed: the payment lines, with their method names. */
-  payments?: { method_id: string; method_name: string; kind: PaymentKind; amount: string; reference: string | null }[]
+  payments?: { id?: string; method_id: string; method_name: string; kind: PaymentKind; amount: string; reference: string | null }[]
   /** booking.discount: what the code takes off, as worked out offline. */
   discount?: { code: string; description: string | null; amount: string } | null
   /** booking.edit */

@@ -29,6 +29,11 @@ services:
       CORS_ORIGINS: http://localhost:8080,http://localhost:5173
       # Loads a sample spa on first start; set to "false" to start empty.
       SEED_DEMO: "true"
+      # Receipt photos are kept on this volume (production uses Cloudflare R2).
+      STORAGE_BACKEND: local
+      LOCAL_STORAGE_DIR: /data/uploads
+      PUBLIC_API_URL: http://localhost:8000
+    volumes: [uploads:/data/uploads]
     ports: ["8000:8000"]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
@@ -48,3 +53,4 @@ services:
 
 volumes:
   pgdata:
+  uploads:

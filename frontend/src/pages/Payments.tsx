@@ -6,6 +6,7 @@ import { Card, Empty, ErrorNote } from '../components/ui'
 import { useAction, useLoad } from '../components/hooks'
 import { PaymentBadge } from '../desk/Payments'
 import { addDays, clockIn, dayLabel, dayOf, peso } from '../time'
+import { FilesButton } from '../attachments/Attachments'
 
 type Filter = 'pending' | 'flagged' | 'verified' | 'cashless' | 'cash'
 
@@ -48,7 +49,16 @@ function Row({ p, tz, onDone }: { p: PaymentRow; tz: string; onDone: () => void 
         </span>
       </td>
       <td>{p.method_name}</td>
-      <td className="mono">{p.reference ?? <span className="muted">—</span>}</td>
+      <td>
+        <span className="mono">{p.reference ?? <span className="muted">—</span>}</span>{' '}
+        <FilesButton
+          ownerType="payment"
+          ownerId={p.id}
+          count={p.attachments}
+          title={`${p.client_name} · ${p.method_name} ${peso(p.amount)}`}
+          onChanged={onDone}
+        />
+      </td>
       <td className="num">
         <strong>{peso(p.amount)}</strong>
       </td>

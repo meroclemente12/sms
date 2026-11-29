@@ -7,3 +7,4 @@ node_modules/
 dist/
 .neon
 .env.local
+backend/uploads/

@@ -4,6 +4,7 @@ import { api, getToken, OfflineError, setToken, setUnauthorizedHandler } from '.
 import { clearCache, setCached } from './offline/cache'
 import { setLocalBranch } from './offline/local'
 import { loadOutbox, setOutboxUser } from './offline/outbox'
+import { setAttachmentUser } from './attachments/queue'
 import { forgetPacks, keepPackFresh } from './offline/pack'
 import type { BranchRef, Me } from './api'
 import { businessDayOf, businessToday } from './time'
@@ -94,6 +95,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const deskBranch = me && me.role !== 'accountant' ? (current?.id ?? null) : null
   useEffect(() => {
     void loadOutbox().then(() => setOutboxUser(me ? { id: me.id, name: me.name, tenant_id: me.tenant_id } : null))
+    setAttachmentUser(me ? { id: me.id, tenant_id: me.tenant_id } : null)
   }, [me])
   useEffect(() => {
     setLocalBranch(deskBranch)

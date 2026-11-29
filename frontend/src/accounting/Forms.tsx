@@ -1,10 +1,12 @@
 import { useState } from 'react'
 import type { FormEvent } from 'react'
 import { api } from '../api'
-import type { FundAccount, FundCategory, FundDirection } from '../api'
+import type { FundAccount, FundCategory, FundDirection, FundEntry } from '../api'
 import { ErrorNote, Field } from '../components/ui'
 import { useAction } from '../components/hooks'
 import { pettyExpense } from '../offline/desk'
+import { PhotoPicker } from '../attachments/Attachments'
+import { attachAll } from '../attachments/queue'
 
 function accountLabel(a: FundAccount): string {
   return `${a.name} · ${a.branch_name}`
@@ -37,7 +39,8 @@ export function RecordForm({
   const [categoryId, setCategoryId] = useState('')
   const [description, setDescription] = useState('')
   const [reference, setReference] = useState('')
-  const { busy, error, run } = useAction()
+  const [photos, setPhotos] = useState<File[]>([])
+  const { busy, error, run, setError } = useAction()
   const cats = categories.filter((c) => c.active && c.direction === direction)
 
   async function submit(e: FormEvent) {
@@ -60,11 +63,15 @@ export function RecordForm({
             { account_id: accountId, amount, category_id: json.category_id, description: json.description, reference: json.reference },
             { account: account.name, category: cats.find((c) => c.id === categoryId)?.name ?? '', today },
           )
-        : api('/fund-transactions', { method: 'POST', json })
-    if (await run(save)) {
+        : api<FundEntry>('/fund-transactions', { method: 'POST', json })
+    let saved: { id: string } | null = null
+    if (await run(async () => void (saved = await save()))) {
       setAmount('')
       setDescription('')
       setReference('')
+      const problem = saved && photos.length ? await attachAll('fund_transaction', (saved as { id: string }).id, photos) : null
+      setPhotos([])
+      if (problem) setError(`Saved, but a photo could not be attached: ${problem}`)
       onDone()
     }
   }
@@ -128,6 +135,7 @@ export function RecordForm({
       <Field label="Receipt / ref no.">
         <input value={reference} onChange={(e) => setReference(e.target.value)} maxLength={100} />
       </Field>
+      <PhotoPicker files={photos} onChange={setPhotos} />
       <div className="form-actions">
         <button className="primary" disabled={busy || !accountId}>
           Save

@@ -134,3 +134,11 @@ Partial unique indexes stop double posting: `uq_fund_transactions_occurrence`
 (one live payout per therapist and pay week).
 
 Business rules for these tables are on [[Accounting]].
+
+## Attachments
+
+| Table | Purpose | Notable columns / rules |
+| --- | --- | --- |
+| `attachments` | A photo or PDF on a payment or ledger entry (0012). The file is in storage, not the database | exactly one of `payment_id` / `fund_transaction_id`; `branch_id`; `object_key` (unique); `content_type`, `size_bytes > 0`, `filename`; `status` `uploading`/`ready`; `uploaded_by/at`; `replaces_id`; `removed_at/by`, `remove_note` |
+
+See [[Attachments]].

@@ -14,6 +14,7 @@
 - [[Payments and Discounts]]
 - [[Therapist Pay]]
 - [[Accounting]]
+- [[Attachments]]
 - [[API Reference]]
 
 **Frontend**
