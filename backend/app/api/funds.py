@@ -456,6 +456,9 @@ def list_entries(
 
 
 class TransactionIn(BaseModel):
+    id: uuid.UUID | None = Field(
+        default=None, description="Chosen by the desk, so an entry sent twice is kept once"
+    )
     account_id: uuid.UUID
     direction: FundDirection = FundDirection.money_out
     amount: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
@@ -479,7 +482,15 @@ def _one_entry(session: Session, staff: Staff, t: FundTransaction) -> EntryOut:
 
 @router.post("/fund-transactions", response_model=EntryOut, status_code=201)
 def create_transaction(ctx: StaffSession, body: TransactionIn) -> EntryOut:
-    session, staff = ctx
+    return record_transaction(ctx[0], ctx[1], body)
+
+
+def record_transaction(
+    session: Session, staff: Staff, body: TransactionIn, *, desk_today: date | None = None
+) -> EntryOut:
+    """``desk_today``: the business date the desk was on when it logged this offline."""
+    if body.id is not None and (done := session.get(FundTransaction, body.id)) is not None:
+        return _one_entry(session, staff, done)
     if staff.role == UserRole.accountant:
         raise HTTPException(403, "Accountants can view the accounts but not record in them")
     account = _account(session, staff, body.account_id)
@@ -497,7 +508,7 @@ def create_transaction(ctx: StaffSession, body: TransactionIn) -> EntryOut:
             raise HTTPException(403, "The front desk can only log money taken out")
         if category is None or not category.desk_can_use:
             raise HTTPException(422, "Pick what the money was for")
-        if day != branch_today(branch):
+        if day != (desk_today or branch_today(branch)):
             raise HTTPException(422, "The front desk can only log today's expenses")
     elif category is None:
         raise HTTPException(422, "Pick a category")
@@ -516,6 +527,7 @@ def create_transaction(ctx: StaffSession, body: TransactionIn) -> EntryOut:
             description=description,
             reference=(body.reference or "").strip() or None,
             user_id=staff.user.id,
+            links={"id": body.id} if body.id else None,
         )
     except FundError as e:
         raise _err(e) from e

@@ -20,6 +20,8 @@ ALLOWED: dict[str, set[str]] = {
     S.completed: set(),
     S.cancelled: set(),
     S.no_show: set(),
+    # A clash from an offline booking is fixed with a new time or therapist, or cancelled.
+    S.conflict: {S.cancelled},
 }
 
 

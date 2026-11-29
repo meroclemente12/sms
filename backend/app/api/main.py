@@ -10,6 +10,7 @@ from app.api import (
     discounts,
     fund_plans,
     funds,
+    offline,
     pay,
     payments,
     setup,
@@ -39,3 +40,4 @@ app.include_router(discounts.router)
 app.include_router(pay.router)
 app.include_router(funds.router)
 app.include_router(fund_plans.router)
+app.include_router(offline.router)

@@ -19,6 +19,7 @@ function BranchForm({ initial, onDone }: { initial?: Branch; onDone: () => void 
   const [closes, setCloses] = useState(initial?.closes_at.slice(0, 5) ?? '22:00')
   const [dayStarts, setDayStarts] = useState(initial?.day_starts_at.slice(0, 5) ?? '')
   const [active, setActive] = useState(initial?.active ?? true)
+  const [autoFix, setAutoFix] = useState(initial?.auto_fix_clashes ?? false)
   const { busy, error, run } = useAction()
   const { refresh } = useAuth()
 
@@ -33,6 +34,7 @@ function BranchForm({ initial, onDone }: { initial?: Branch; onDone: () => void 
       // Empty: the app picks a time while the branch is closed (6 AM when it can).
       day_starts_at: dayStarts || null,
       active,
+      auto_fix_clashes: autoFix,
     }
     const ok = await run(() =>
       initial
@@ -67,6 +69,14 @@ function BranchForm({ initial, onDone }: { initial?: Branch; onDone: () => void 
       </Field>
       <label className="check">
         <input type="checkbox" checked={active} onChange={(e) => setActive(e.target.checked)} /> Active
+      </label>
+      <label className="check wide-check">
+        <input type="checkbox" checked={autoFix} onChange={(e) => setAutoFix(e.target.checked)} /> Fix booking clashes
+        automatically
+        <span className="field-hint">
+          When a booking made offline finds its therapist or bed taken, move it to another free therapist or bed at the
+          same time, if the client did not ask for a therapist. The desk is told. When off, the desk picks the fix.
+        </span>
       </label>
       <div className="form-actions">
         <button className="primary" disabled={busy}>

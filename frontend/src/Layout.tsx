@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { NavLink, Outlet } from 'react-router-dom'
 import { useAuth } from './auth'
+import OfflineBar from './desk/OfflineBar'
 
 const SETUP_LINKS = [
   { to: '/setup/branches', label: 'Branches and rooms' },
@@ -83,6 +84,7 @@ export default function Layout() {
           <button onClick={logout}>Sign out</button>
         </div>
       </header>
+      <OfflineBar />
       <div className="body">
         <nav id="sidenav" className="sidenav" aria-label="Sections" hidden={!navOpen}>
           {!isAccountant && (

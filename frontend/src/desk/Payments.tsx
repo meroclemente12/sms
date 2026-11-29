@@ -4,6 +4,7 @@ import type { Booking, Payment, PaymentLineIn, PaymentMethod, PaymentStatus } fr
 import { ErrorNote, Field } from '../components/ui'
 import { useAction, useLoad } from '../components/hooks'
 import { clockIn, dayOf, dayLabel, peso } from '../time'
+import { setDiscount } from '../offline/desk'
 
 export function PaymentBadge({ status }: { status: PaymentStatus }) {
   return <span className={`badge pay-${status}`}>{PAYMENT_STATUS_LABEL[status]}</span>
@@ -177,7 +178,7 @@ function DiscountBox({ booking, onBooking }: { booking: Booking; onBooking: (b: 
           className="ghost"
           disabled={busy}
           onClick={() =>
-            void run(async () => onBooking(await api<Booking>(`/bookings/${booking.id}/discount`, { method: 'DELETE' })))
+            void run(async () => onBooking(await setDiscount(booking, null)))
           }
         >
           Remove
@@ -191,7 +192,7 @@ function DiscountBox({ booking, onBooking }: { booking: Booking; onBooking: (b: 
       onSubmit={(e) => {
         e.preventDefault()
         void run(async () => {
-          onBooking(await api<Booking>(`/bookings/${booking.id}/discount`, { method: 'PUT', json: { code: code.trim() } }))
+          onBooking(await setDiscount(booking, code.trim()))
           setCode('')
         })
       }}
@@ -258,7 +259,7 @@ function PaymentForm({
 /** The payments on a booking, as the front desk sees them in the booking panel. */
 export function BookingPayments({ booking, tz, onChanged }: { booking: Booking; tz: string; onChanged: () => void }) {
   const [editing, setEditing] = useState<Payment | 'new' | null>(null)
-  const canAdd = booking.status === 'completed'
+  const canAdd = booking.status === 'completed' && !booking.unsynced
   if (booking.payments.length === 0 && !canAdd) return null
   return (
     <section className="booking-payments">
@@ -278,7 +279,7 @@ export function BookingPayments({ booking, tz, onChanged }: { booking: Booking; 
               {p.checked_by_name && p.status !== 'pending' && ` · checked by ${p.checked_by_name}`}
             </div>
             {p.status === 'flagged' && p.check_note && <p className="flag-note">Accountant: {p.check_note}</p>}
-            {(p.status === 'flagged' || p.status === 'pending' || p.status === 'not_needed') && editing === null && (
+            {(p.status === 'flagged' || p.status === 'pending' || p.status === 'not_needed') && editing === null && !booking.unsynced && (
               <button className={p.status === 'flagged' ? 'primary small-btn' : 'ghost small-btn'} onClick={() => setEditing(p)}>
                 {p.status === 'flagged' ? 'Fix it' : 'Correct'}
               </button>

@@ -4,6 +4,7 @@ import { api } from '../api'
 import type { FundAccount, FundCategory, FundDirection } from '../api'
 import { ErrorNote, Field } from '../components/ui'
 import { useAction } from '../components/hooks'
+import { pettyExpense } from '../offline/desk'
 
 function accountLabel(a: FundAccount): string {
   return `${a.name} · ${a.branch_name}`
@@ -50,7 +51,17 @@ export function RecordForm({
       description: description.trim() || null,
       reference: reference.trim() || null,
     }
-    if (await run(() => api('/fund-transactions', { method: 'POST', json }))) {
+    const account = usable.find((a) => a.id === accountId)
+    // The desk's petty cash keeps working offline; it is sent when the internet is back.
+    const save = () =>
+      deskMode && account
+        ? pettyExpense(
+            account.branch_id,
+            { account_id: accountId, amount, category_id: json.category_id, description: json.description, reference: json.reference },
+            { account: account.name, category: cats.find((c) => c.id === categoryId)?.name ?? '', today },
+          )
+        : api('/fund-transactions', { method: 'POST', json })
+    if (await run(save)) {
       setAmount('')
       setDescription('')
       setReference('')

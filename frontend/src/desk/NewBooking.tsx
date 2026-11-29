@@ -5,6 +5,7 @@ import type { Booking, Channel, Client, GuestWish, PreferredGender, Price, Servi
 import { Drawer, ErrorNote, Field } from '../components/ui'
 import { useAction, useLoad } from '../components/hooks'
 import { useBusinessDay } from '../auth'
+import { createBooking } from '../offline/desk'
 import { longDayLabel, peso } from '../time'
 import ClientPicker from './ClientPicker'
 import SlotPicker from './SlotPicker'
@@ -193,15 +194,15 @@ export default function NewBooking({
     return [...groups.entries()]
   }, [setup.data])
 
-  const after = start.walkIn && isToday ? new Date().toISOString() : null
+  // Fixed when the panel opens: a new time on every render would restart the search.
+  const after = useMemo(() => (start.walkIn && isToday ? new Date().toISOString() : null), [start.walkIn, isToday])
 
   async function submit(e: FormEvent) {
     e.preventDefault()
     if (!client || !slot || !price) return
     await run(async () => {
-      const b = await api<Booking>('/bookings', {
-        method: 'POST',
-        json: {
+      const b = await createBooking(
+        {
           branch_id: branchId,
           client_id: client.id,
           channel_id: channel,
@@ -218,7 +219,8 @@ export default function NewBooking({
           notes: notes.trim() || null,
           check_in_now: start.walkIn,
         },
-      })
+        client,
+      )
       onBooked(b)
     })
   }

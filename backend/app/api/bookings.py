@@ -171,6 +171,9 @@ class GuestIn(WishIn):
 
 
 class BookingIn(BaseModel):
+    id: uuid.UUID | None = Field(
+        default=None, description="Chosen by the desk, so a booking sent twice is made once"
+    )
     branch_id: uuid.UUID
     client_id: uuid.UUID
     channel_id: uuid.UUID
@@ -354,6 +357,12 @@ def post_booking(ctx: DeskSession, body: BookingIn) -> BookingOut:
     """Book the given therapist + bed per guest, or auto-pick the best pair if omitted."""
     db, staff = ctx
     ensure_branch(db, staff, body.branch_id)
+    if body.id is not None:
+        existing = db.get(Booking, body.id)
+        if existing is not None:
+            if existing.branch_id != body.branch_id:
+                raise HTTPException(409, "That booking id is already used")
+            return _out(db, existing)
     _check_refs(db, body.client_id, body.channel_id)
     try:
         pairs = pick_pairs(
@@ -380,6 +389,7 @@ def post_booking(ctx: DeskSession, body: BookingIn) -> BookingOut:
             user_id=staff.user.id,
             notes=body.notes,
             status=BookingStatus.checked_in if body.check_in_now else BookingStatus.booked,
+            booking_id=body.id,
         )
     except SlotTaken as e:
         raise HTTPException(409, str(e)) from e
@@ -482,7 +492,22 @@ def post_status(
 ) -> BookingOut:
     db, staff = ctx
     booking = _booking(db, staff, booking_id)
-    body = body or StatusIn()
+    change_status(db, staff, booking, to, body or StatusIn())
+    return _out(db, booking, with_events=True)
+
+
+def change_status(
+    db: Session,
+    staff: Staff,
+    booking: Booking,
+    to: BookingStatus,
+    body: StatusIn,
+    *,
+    at: datetime | None = None,
+) -> None:
+    """Move the booking on (check in, start, complete with payments, cancel...).
+
+    ``at``: when the desk did it, if it was offline then (payments keep that time)."""
     note: dict[str, str] = {}
     if body.reason and to in (BookingStatus.cancelled, BookingStatus.no_show):
         note["cancel_reason"] = body.reason
@@ -492,20 +517,22 @@ def post_status(
         body.amount_paid = sum((p.amount for p in body.payments), Decimal(0))
     if body.amount_paid is not None and to == BookingStatus.completed:
         note["amount_paid"] = str(body.amount_paid)
+    if at is not None:
+        note["offline_at"] = at.isoformat()
     try:
         transition(db, booking, to, user_id=staff.user.id, note=note)
     except InvalidTransition as e:
         raise HTTPException(409, str(e)) from e
     try:
         for line in body.payments:
-            record_payment(db, booking, line.line(), user_id=staff.user.id)
+            record_payment(db, booking, line.line(), user_id=staff.user.id, recorded_at=at)
     except PaymentError as e:
         # The whole request is one transaction, so the status change is undone too.
         raise HTTPException(422, str(e)) from e
+    note.pop("offline_at", None)
     if note:
         booking.attributes = {**(booking.attributes or {}), **note}
         db.flush()
-    return _out(db, booking, with_events=True)
 
 
 # --- Day board -------------------------------------------------------------------------

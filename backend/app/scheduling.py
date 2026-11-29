@@ -425,10 +425,13 @@ def create_booking(
     user_id: uuid.UUID | None = None,
     notes: str | None = None,
     status: BookingStatus = BookingStatus.booked,
+    booking_id: uuid.UUID | None = None,
+    attributes: dict | None = None,
 ) -> Booking:
     """Insert a booking with one item per guest, atomically.
 
-    Raises ``SlotTaken`` if another desk took the therapist or bed first.
+    Raises ``SlotTaken`` if another desk took the therapist or bed first. ``booking_id``
+    is the id the desk chose (offline bookings carry their own id).
     """
     variant = session.get(ServiceVariant, variant_id)
     if variant is None:
@@ -439,6 +442,7 @@ def create_booking(
     price = branch_price(session, branch_id, variant)
 
     booking = Booking(
+        id=booking_id or uuid.uuid4(),
         tenant_id=tenant_id,
         branch_id=branch_id,
         client_id=client_id,
@@ -446,6 +450,7 @@ def create_booking(
         status=status,
         notes=notes,
         created_by=user_id,
+        attributes=attributes or {},
     )
     for g, item_price in zip(guests, guest_prices(service, price, len(guests)), strict=True):
         booking.items.append(
@@ -697,6 +702,73 @@ def reschedule(
             )
             session.flush()
             handle["keep"] = True
+    except IntegrityError as exc:
+        if "no_overlap_" in str(exc.orig):
+            raise SlotTaken("That therapist or bed was just booked by someone else") from exc
+        raise
+    for item in items:
+        session.refresh(item, ["bed"])
+    return booking
+
+
+def resolve_conflict(
+    session: Session,
+    booking: Booking,
+    *,
+    starts_at: datetime,
+    wishes: list[GuestWish],
+    user_id: uuid.UUID | None = None,
+) -> Booking:
+    """Give a clashing offline booking a free therapist and bed (and maybe a new time).
+
+    The booking gets back the status it was made with (booked, or checked in for a
+    walk-in). Raises ``NotAvailable`` if the choice is not free, ``SlotTaken`` on a race.
+    """
+    if booking.status != BookingStatus.conflict:
+        raise ValueError("This booking has no clash to fix")
+    items = list(booking.items)
+    variant = session.get(ServiceVariant, items[0].service_variant_id)
+    pairs = pick_pairs(session, booking.branch_id, variant.id, starts_at, wishes)
+    w = window_for(variant, variant.service, starts_at)
+    to = (booking.attributes or {}).get("intended_status") or BookingStatus.booked
+    before = {
+        "starts_at": items[0].starts_at.isoformat(),
+        "therapists": [str(i.therapist_id) for i in items],
+        "beds": [str(i.bed_id) for i in items],
+    }
+    try:
+        with session.begin_nested():
+            for item, pair, wish in zip(items, pairs, wishes, strict=True):
+                item.therapist_id = pair.therapist_id
+                item.bed_id = pair.bed_id
+                item.starts_at, item.ends_at = w.starts_at, w.ends_at
+                item.blocked_from, item.blocked_until = w.blocked_from, w.blocked_until
+                item.status = to
+                if wish.therapist_id is None:
+                    item.therapist_requested = False
+            booking.status = to
+            attrs = dict(booking.attributes or {})
+            attrs.pop("conflict_reason", None)
+            booking.attributes = attrs
+            session.flush()
+            session.add(
+                BookingEvent(
+                    tenant_id=booking.tenant_id,
+                    booking_id=booking.id,
+                    event_type="booking.clash_fixed",
+                    payload={
+                        "from": before,
+                        "to": {
+                            "starts_at": w.starts_at.isoformat(),
+                            "therapists": [str(p.therapist_id) for p in pairs],
+                            "beds": [str(p.bed_id) for p in pairs],
+                        },
+                        "status": str(to),
+                    },
+                    user_id=user_id,
+                )
+            )
+            session.flush()
     except IntegrityError as exc:
         if "no_overlap_" in str(exc.orig):
             raise SlotTaken("That therapist or bed was just booked by someone else") from exc

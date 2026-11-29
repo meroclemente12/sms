@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
+from datetime import datetime
 from decimal import Decimal
 
 from sqlalchemy import func, select
@@ -68,8 +69,14 @@ def _initial_status(method: PaymentMethod) -> PaymentStatus:
 
 
 def record_payment(
-    session: Session, booking: Booking, line: PaymentLine, *, user_id: uuid.UUID | None
+    session: Session,
+    booking: Booking,
+    line: PaymentLine,
+    *,
+    user_id: uuid.UUID | None,
+    recorded_at: datetime | None = None,
 ) -> Payment:
+    """Log a payment. ``recorded_at``: when it was taken, if the desk was offline then."""
     if booking.status in (BookingStatus.cancelled, BookingStatus.no_show):
         raise PaymentError("This booking was cancelled, so it cannot take a payment")
     method = _checked_line(session, booking.branch_id, line)
@@ -86,6 +93,8 @@ def record_payment(
         status=_initial_status(method),
         recorded_by=user_id,
     )
+    if recorded_at is not None:
+        payment.recorded_at = recorded_at
     payment.method = method
     session.add(payment)
     session.flush()

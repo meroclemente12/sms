@@ -82,6 +82,10 @@ class BranchIn(BaseModel):
         description="When the business day starts (during closed hours). Empty = pick one.",
     )
     active: bool = True
+    auto_fix_clashes: bool | None = Field(
+        default=None,
+        description="Fix offline booking clashes by itself when it safely can. Empty = keep",
+    )
 
     @field_validator("timezone")
     @classmethod
@@ -102,10 +106,15 @@ class BranchOut(Out):
     closes_at: time
     day_starts_at: time
     active: bool
+    auto_fix_clashes: bool
 
 
 def _apply_branch(branch: Branch, body: BranchIn) -> None:
-    _apply(branch, body, exclude={"day_starts_at"})
+    _apply(branch, body, exclude={"day_starts_at", "auto_fix_clashes"})
+    if body.auto_fix_clashes is not None:
+        branch.auto_fix_clashes = body.auto_fix_clashes
+    elif branch.auto_fix_clashes is None:
+        branch.auto_fix_clashes = False
     start = body.day_starts_at
     if start is None:
         start = branch.day_starts_at
