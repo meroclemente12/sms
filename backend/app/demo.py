@@ -50,6 +50,13 @@ SERVICES = [
     ("Couples massage", "Massage", "Massage bed", 2, [("60 min", 60, 1500), ("90 min", 90, 2100)]),
 ]
 
+DESCRIPTIONS = {
+    "Swedish massage": "Long, gentle strokes to relax the whole body. Light to medium pressure.",
+    "Hilot": "Traditional Filipino healing massage with warm banana leaves and coconut oil.",
+    "Foot spa": "Warm soak, scrub and foot massage. Includes nail trim.",
+    "Couples massage": "Two guests side by side in the couples room, one therapist each.",
+}
+
 # name, gender, colour, services they can do
 THERAPISTS = [
     ("Ana", "female", "#e07a5f", ["Swedish massage", "Hilot", "Couples massage"]),
@@ -115,6 +122,7 @@ def seed_demo(password: str = DEMO_PASSWORD) -> bool:
                 tenant_id=tid,
                 name=name,
                 category=category,
+                description=DESCRIPTIONS.get(name),
                 bed_type_id=bed_types[bed_type].id,
                 guest_count=guests,
                 buffer_after_min=20,

@@ -205,6 +205,8 @@ export interface Service {
   id: string
   name: string
   category: string | null
+  /** Shown to the desk when choosing the service. */
+  description: string | null
   bed_type_id: string
   buffer_before_min: number
   buffer_after_min: number

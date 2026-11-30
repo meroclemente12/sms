@@ -27,6 +27,8 @@ interface GuestForm {
 
 const NO_GUEST: GuestForm = { therapistId: '', gender: '', name: '' }
 const MAX_GROUP = 12
+/** Optgroup for services without a category in Setup. */
+const UNCATEGORISED = 'Other services'
 
 type GenderFilter = '' | PreferredGender
 
@@ -185,14 +187,23 @@ export default function NewBooking({
     })
   }
 
-  // Group the menu by service so the list reads "Swedish massage: 60 min, 90 min".
+  // Group the menu by category ("Massage", "Packages"), A to Z, with services that have
+  // no category last. Inside a category the options keep the menu's order (by name, length).
   const menu = useMemo(() => {
+    const byId = new Map((setup.data?.services ?? []).map((s) => [s.id, s]))
     const groups = new Map<string, Price[]>()
     for (const p of setup.data?.prices ?? []) {
-      groups.set(p.service_name, [...(groups.get(p.service_name) ?? []), p])
+      const category = byId.get(p.service_id)?.category?.trim() || ''
+      groups.set(category, [...(groups.get(category) ?? []), p])
     }
     return [...groups.entries()]
+      .sort(([a], [b]) => (a === '') !== (b === '') ? (a === '' ? 1 : -1) : a.localeCompare(b))
+      .map(([category, options]) => [category || UNCATEGORISED, options] as const)
   }, [setup.data])
+  const descriptions = useMemo(
+    () => new Map((setup.data?.services ?? []).map((s) => [s.id, s.description ?? ''])),
+    [setup.data],
+  )
 
   // Fixed when the panel opens: a new time on every render would restart the search.
   const after = useMemo(() => (start.walkIn && isToday ? new Date().toISOString() : null), [start.walkIn, isToday])
@@ -269,10 +280,10 @@ export default function NewBooking({
                 required
               >
                 <option value="">Choose a service…</option>
-                {menu.map(([name, options]) => (
-                  <optgroup key={name} label={name}>
+                {menu.map(([category, options]) => (
+                  <optgroup key={category} label={category}>
                     {options.map((p) => (
-                      <option key={p.variant_id} value={p.variant_id}>
+                      <option key={p.variant_id} value={p.variant_id} title={descriptions.get(p.service_id) || undefined}>
                         {p.service_name} · {p.variant_label} · {peso(p.branch_price ?? p.default_price)}
                       </option>
                     ))}
@@ -280,6 +291,7 @@ export default function NewBooking({
                 ))}
               </select>
             </Field>
+            {service?.description && <p className="service-description">{service.description}</p>}
             {!couples && (
               <div className="group-size">
                 <Count label="Guests" value={size} max={MAX_GROUP} onChange={(n) => changeSize(Math.max(1, n))} />

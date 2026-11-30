@@ -224,6 +224,9 @@ class Bed(TimestampMixin, Base):
     bed_type_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("bed_types.id"))
     label: Mapped[str] = mapped_column(String(50))
     active: Mapped[bool] = mapped_column(Boolean, default=True)
+    # Set when a bed with past bookings is removed in Setup: it stays for history (old
+    # bookings still name it) but is hidden from Setup and never booked again.
+    removed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     room: Mapped[Room] = relationship(back_populates="beds")
 
@@ -239,6 +242,8 @@ class Service(TimestampMixin, Base):
     tenant_id: Mapped[uuid.UUID] = _tenant_fk()
     name: Mapped[str] = mapped_column(String(200))
     category: Mapped[str | None] = mapped_column(String(100))
+    # Shown to the desk when choosing the service: what it is, what's included.
+    description: Mapped[str | None] = mapped_column(Text)
     bed_type_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("bed_types.id"))
     buffer_before_min: Mapped[int] = mapped_column(Integer, default=0)
     buffer_after_min: Mapped[int] = mapped_column(Integer, default=20)

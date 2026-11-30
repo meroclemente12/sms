@@ -18,6 +18,7 @@ const commissionHint = (minutes: number) =>
 function ServiceForm({ initial, bedTypes, onDone }: { initial?: Service; bedTypes: BedType[]; onDone: () => void }) {
   const [name, setName] = useState(initial?.name ?? '')
   const [category, setCategory] = useState(initial?.category ?? '')
+  const [description, setDescription] = useState(initial?.description ?? '')
   const [chosenBedType, setBedType] = useState(initial?.bed_type_id ?? '')
   // Bed types may finish loading after the form opens; default to the first one.
   const bedType = chosenBedType || bedTypes[0]?.id || ''
@@ -37,6 +38,7 @@ function ServiceForm({ initial, bedTypes, onDone }: { initial?: Service; bedType
     const json = {
       name,
       category: category || null,
+      description: description.trim() || null,
       bed_type_id: bedType,
       buffer_before_min: before,
       buffer_after_min: after,
@@ -63,7 +65,16 @@ function ServiceForm({ initial, bedTypes, onDone }: { initial?: Service; bedType
         <input value={name} onChange={(e) => setName(e.target.value)} required />
       </Field>
       <Field label="Category">
-        <input value={category} onChange={(e) => setCategory(e.target.value)} placeholder="Massage" />
+        <input value={category} onChange={(e) => setCategory(e.target.value)} placeholder="Massage" list="service-categories" />
+      </Field>
+      <Field label="Description" hint="Shown to the front desk when they choose this service" className="field-wide">
+        <textarea
+          value={description}
+          onChange={(e) => setDescription(e.target.value)}
+          maxLength={1000}
+          rows={2}
+          placeholder="What the service is and what's included"
+        />
       </Field>
       <Field label="Needs bed type">
         <select value={bedType} onChange={(e) => setBedType(e.target.value)} required>
@@ -249,6 +260,12 @@ function MenuCard({ bedTypes, onChanged }: { bedTypes: BedType[]; onChanged: () 
       actions={isAdmin && editing === null ? <button onClick={() => setEditing('new')}>Add service</button> : undefined}
     >
       <p className="muted">The menu is shared by all branches. Each branch can change its own prices below.</p>
+      {/* Suggests existing categories, so the booking screen's groups stay tidy. */}
+      <datalist id="service-categories">
+        {[...new Set((data ?? []).map((s) => s.category).filter((c): c is string => Boolean(c)))].sort().map((c) => (
+          <option key={c} value={c} />
+        ))}
+      </datalist>
       {isAdmin && bedTypes.length === 0 && <p className="note">Add a bed type on the Branches page first.</p>}
       <ErrorNote message={error} />
       {editing === 'new' && <ServiceForm bedTypes={bedTypes} onDone={done} />}
@@ -266,6 +283,7 @@ function MenuCard({ bedTypes, onChanged }: { bedTypes: BedType[]; onChanged: () 
                 <StatusPill active={s.active} />
                 {isAdmin && <button onClick={() => setEditing(s.id)}>Edit</button>}
               </div>
+              {s.description && <p className="service-desc">{s.description}</p>}
               <p className="muted small">
                 {bedTypes.find((t) => t.id === s.bed_type_id)?.name ?? 'Bed'} · {s.buffer_after_min} min cleanup
                 {s.buffer_before_min > 0 && ` · ${s.buffer_before_min} min prep`}

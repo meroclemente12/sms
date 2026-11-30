@@ -24,7 +24,17 @@ export function Card({ title, actions, children }: { title: string; actions?: Re
   )
 }
 
-export function Field({ label, children, hint }: { label: string; children: ReactNode; hint?: string }) {
+export function Field({
+  label,
+  children,
+  hint,
+  className,
+}: {
+  label: string
+  children: ReactNode
+  hint?: string
+  className?: string
+}) {
   // Point the label at the control by id: wrapping a <select> in its <label> would make
   // screen readers read every option as part of the field's name.
   const id = useId()
@@ -32,7 +42,7 @@ export function Field({ label, children, hint }: { label: string; children: Reac
     ? cloneElement(children as ReactElement<{ id?: string }>, { id })
     : children
   return (
-    <div className="field">
+    <div className={className ? `field ${className}` : 'field'}>
       <label className="field-label" htmlFor={id}>
         {label}
       </label>
