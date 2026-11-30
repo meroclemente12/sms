@@ -149,6 +149,13 @@ button.ghost {
   flex-direction: column;
 }
 
+/* Top bar and offline bar stay at the top of the window on every page. */
+.app-top {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+
 .topbar {
   display: flex;
   align-items: center;
@@ -189,6 +196,13 @@ button.ghost {
 .sidenav {
   width: 210px;
   flex-shrink: 0;
+  /* Stays beside the page under the top bar; scrolls on its own if the menu is long. */
+  position: sticky;
+  top: var(--top-h, 0px);
+  align-self: flex-start;
+  height: calc(100vh - var(--top-h, 0px));
+  height: calc(100dvh - var(--top-h, 0px));
+  overflow-y: auto;
   padding: 16px 8px;
   border-right: 1px solid var(--line);
   display: flex;
@@ -234,6 +248,8 @@ button.ghost {
     flex-direction: column;
   }
   .sidenav {
+    position: static;
+    height: auto;
     width: auto;
     flex-direction: row;
     flex-wrap: wrap;
