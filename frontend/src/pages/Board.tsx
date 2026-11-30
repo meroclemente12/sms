@@ -148,14 +148,21 @@ export default function Board() {
 
   const lanes: Lane[] = useMemo(() => {
     if (!board) return []
-    if (view === 'beds')
+    if (view === 'beds') {
+      const roomName = new Map(board.beds.map((b) => [b.room_id, b.room_name]))
       return board.beds.map((b) => ({
         id: b.id,
         title: b.label,
-        sub: b.room_type === 'couples' ? `${b.room_name} (couples)` : b.room_name,
+        sub:
+          b.room_type === 'couples'
+            ? `${b.room_name} (couples)`
+            : b.linked_room_id
+              ? `${b.room_name} · joins ${roomName.get(b.linked_room_id) ?? 'another room'}`
+              : b.room_name,
         colour: null,
         shifts: null,
       }))
+    }
     const isToday = board.date === businessToday(tz, board.day_starts_at)
     const shiftText = (t: BoardTherapist) =>
       t.shifts.length > 0 ? t.shifts.map((s) => `${clockIn(s.starts_at, tz)}–${clockIn(s.ends_at, tz)}`).join(', ') : 'Day off'
@@ -265,6 +272,25 @@ export default function Board() {
       bedId: view === 'beds' ? lane.id : null,
     })
   }
+
+  /** Beds view: times a bed cannot be used because its room is joined with its linked room
+   *  for a couples booking on other beds. */
+  const joinedHolds = useMemo(() => {
+    const out = new Map<string, BoardItem[]>()
+    if (!board || view !== 'beds') return out
+    const bedRoom = new Map(board.beds.map((b) => [b.id, b.room_id]))
+    for (const b of board.beds) {
+      if (!b.linked_room_id) continue
+      const pair = new Set([b.room_id, b.linked_room_id])
+      const holds = board.items.filter(
+        (it) => it.couples && ACTIVE.has(it.status) && it.bed_id !== b.id && pair.has(bedRoom.get(it.bed_id) ?? ''),
+      )
+      // One hold per couples booking, not one per guest.
+      const byBooking = new Map(holds.filter((it) => !board.items.some((o) => o.booking_id === it.booking_id && o.bed_id === b.id)).map((it) => [it.booking_id, it]))
+      if (byBooking.size) out.set(b.id, [...byBooking.values()])
+    }
+    return out
+  }, [board, view])
 
   // --- Drag to reschedule ------------------------------------------------------------
   const drag = useRef<{ item: BoardItem; grabMin: number } | null>(null)
@@ -498,6 +524,16 @@ export default function Board() {
                       {bl.reason}
                     </div>
                   ))}
+                {joinedHolds.get(lane.id)?.map((it) => (
+                  <div
+                    key={`joined-${it.booking_id}`}
+                    className="time-block joined-hold"
+                    style={{ top: y(it.starts_at), height: y(it.blocked_until) - y(it.starts_at) }}
+                    title="This room is joined with its linked room for a couples booking"
+                  >
+                    Joined for {it.client_name}&apos;s couples booking
+                  </div>
+                ))}
                 {board.items
                   .filter((it) => (view === 'therapists' ? it.therapist_id : it.bed_id) === lane.id)
                   .map((it) => (

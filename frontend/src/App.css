@@ -946,6 +946,10 @@ tr.selected td {
   pointer-events: none;
 }
 
+.time-block.joined-hold {
+  text-transform: none;
+}
+
 .booking {
   position: absolute;
   left: 3px;

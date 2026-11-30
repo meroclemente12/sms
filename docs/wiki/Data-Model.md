@@ -69,7 +69,7 @@ erDiagram
 | Table | Purpose | Notable columns / rules |
 | --- | --- | --- |
 | `bed_types` | Kind of station (massage bed, foot spa chair, tub) | unique name per tenant |
-| `rooms` | Room in a branch | `room_type` in `single`, `couples`, `wet` |
+| `rooms` | Room in a branch | `room_type` in `single`, `couples`, `wet`; `linked_room_id` = the single room it can join into a couples room (both point at each other) |
 | `beds` | A station in a room | `bed_type_id`, `label` |
 | `services` | Menu item, spa-wide | `bed_type_id` it needs, `buffer_before_min` (0), `buffer_after_min` (20, cleanup), `guest_count` 1 or 2 (2 = couples), `category` |
 | `service_variants` | Bookable option of a service | `label`, `duration_min`, `default_price`, `commission` (therapist pay, 0006) |

@@ -70,6 +70,8 @@ from app.models import (
     Client,
     DiscountCode,
     Room,
+    Service,
+    ServiceVariant,
     Shift,
     SyncOp,
     Therapist,
@@ -124,6 +126,7 @@ class PackBed(BaseModel):
     room_name: str
     room_type: str
     bed_type_id: uuid.UUID
+    linked_room_id: uuid.UUID | None = None
 
 
 class PackCode(BaseModel):
@@ -177,6 +180,7 @@ def offline_pack(ctx: DeskSession, branch_id: uuid.UUID, days: int = 7) -> Offli
             room_name=r.name,
             room_type=r.room_type,
             bed_type_id=b.bed_type_id,
+            linked_room_id=r.linked_room_id,
         )
         for b, r in db.execute(
             select(Bed, Room)
@@ -643,12 +647,47 @@ def problems_for(db: Session, b: Booking) -> list[str]:
         )
         if blocked:
             out.append(f"{name} or {item.bed.label} is blocked then ({blocked})")
+        out.extend(_linked_room_problems(db, b, item, tz))
         if t is not None and not _on_duty(db, branch, t, item):
             today = business_date(branch, item.starts_at) == branch_today(branch)
             out.append(f"{name} is not clocked in" if today else f"{name} has no shift then")
     if not out:
         out.append("The therapist or bed was taken while this desk was offline")
     return list(dict.fromkeys(out))
+
+
+def _linked_room_problems(db: Session, b: Booking, item: BookingItem, tz: str) -> list[str]:
+    """Two linked rooms are used as two singles or as one couples room, never both."""
+    room = item.bed.room
+    if room.linked_room_id is None:
+        return []
+    partner = db.get(Room, room.linked_room_id)
+    mine_couples = db.get(ServiceVariant, item.service_variant_id).service.guest_count == 2
+    rows = db.execute(
+        select(BookingItem, Client.name, Service.guest_count, Room.name)
+        .join(Booking, Booking.id == BookingItem.booking_id)
+        .join(Client, Client.id == Booking.client_id)
+        .join(ServiceVariant, ServiceVariant.id == BookingItem.service_variant_id)
+        .join(Service, Service.id == ServiceVariant.service_id)
+        .join(Bed, Bed.id == BookingItem.bed_id)
+        .join(Room, Room.id == Bed.room_id)
+        .where(
+            BookingItem.booking_id != b.id,
+            BookingItem.status.in_(ACTIVE_STATUSES),
+            Bed.room_id.in_([room.id, partner.id]),
+            BookingItem.blocked_from < item.blocked_until,
+            BookingItem.blocked_until > item.blocked_from,
+        )
+    )
+    out = []
+    for other, client, guests, room_name in rows:
+        when = f"{_fmt(other.starts_at, tz)}–{_fmt(other.ends_at, tz)}"
+        if guests == 2:
+            pair = f"{room.name} and {partner.name}"
+            out.append(f"{pair} are joined for {client}'s couples booking {when}")
+        elif mine_couples:
+            out.append(f"{room_name} is used by {client} {when}, so the rooms cannot be joined")
+    return out
 
 
 def _on_duty(db: Session, branch: Branch, t: Therapist, item: BookingItem) -> bool:
