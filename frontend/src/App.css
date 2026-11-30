@@ -310,14 +310,37 @@ button.ghost {
 }
 
 .inline-form {
+  /* Height of a field's label plus the gap under it (.field-label + .field gap). */
+  --label-row: calc(12px * 1.45 + 4px);
+  /* Height of an input, select or button: line + padding + border. */
+  --control-h: calc(14px * 1.45 + 14px);
   display: flex;
   flex-wrap: wrap;
   gap: 12px;
-  align-items: flex-end;
+  /* Top-aligned, so a hint or error under one field doesn't push the others around. */
+  align-items: flex-start;
   padding: 12px;
   margin: 8px 0;
   background: var(--bg);
   border-radius: var(--radius);
+}
+
+/* Things without a label (buttons, checkboxes) skip the label row, so they line up with
+   the inputs instead of the labels. Only in forms that have labelled fields. */
+.inline-form:not(.compact):not(.column):has(> .field) > .form-actions,
+.inline-form:not(.compact):not(.column):has(> .field) > .check:not(.wide-check) {
+  margin-top: var(--label-row);
+}
+
+.inline-form:not(.compact):not(.column) > .check:not(.wide-check) {
+  min-height: var(--control-h);
+}
+
+/* After a full-width block or a group box there is no label row to skip. */
+.inline-form:not(.compact):not(.column):has(> .field)
+  > :is(fieldset, .wide-check, .alloc-form-wide, .att-picker)
+  + .form-actions {
+  margin-top: 0;
 }
 
 .inline-form.compact {
