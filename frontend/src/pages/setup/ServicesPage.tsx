@@ -2,7 +2,7 @@ import { useState } from 'react'
 import type { FormEvent } from 'react'
 import { api } from '../../api'
 import { DEFAULT_COMMISSION } from '../../api'
-import type { BedType, Price, Service, Variant } from '../../api'
+import type { BedType, MembershipSettings, Price, Service, Variant } from '../../api'
 import { useAuth } from '../../auth'
 import { Card, Empty, ErrorNote, Field, ReadOnlyNote, StatusPill } from '../../components/ui'
 import { useAction, useLoad } from '../../components/hooks'
@@ -12,6 +12,8 @@ const peso = (v: string | number) =>
 
 /** Empty commission box: the server fills in the default for the length. */
 const commissionJson = (c: string) => (c.trim() === '' ? null : c)
+/** Empty member price box: members pay the normal price. */
+const memberJson = (c: string) => (c.trim() === '' ? null : c)
 const commissionHint = (minutes: number) =>
   DEFAULT_COMMISSION[minutes] !== undefined ? `₱${DEFAULT_COMMISSION[minutes]} comm.` : 'Commission'
 
@@ -30,6 +32,7 @@ function ServiceForm({ initial, bedTypes, onDone }: { initial?: Service; bedType
   const [label, setLabel] = useState('60 min')
   const [minutes, setMinutes] = useState(60)
   const [price, setPrice] = useState('')
+  const [memberPrice, setMemberPrice] = useState('')
   const [commission, setCommission] = useState('')
   const { busy, error, run } = useAction()
 
@@ -52,7 +55,13 @@ function ServiceForm({ initial, bedTypes, onDone }: { initial?: Service; bedType
         const svc = await api<Service>('/services', { method: 'POST', json })
         await api(`/services/${svc.id}/variants`, {
           method: 'POST',
-          json: { label, duration_min: minutes, default_price: price, commission: commissionJson(commission) },
+          json: {
+            label,
+            duration_min: minutes,
+            default_price: price,
+            member_price: memberJson(memberPrice),
+            commission: commissionJson(commission),
+          },
         })
       }
     })
@@ -109,6 +118,9 @@ function ServiceForm({ initial, bedTypes, onDone }: { initial?: Service; bedType
           <Field label="Default price (₱)">
             <input type="number" min={0} step="0.01" value={price} onChange={(e) => setPrice(e.target.value)} required />
           </Field>
+          <Field label="Member price (₱)" hint="Leave empty if members pay the same">
+            <input type="number" min={0} step="0.01" value={memberPrice} onChange={(e) => setMemberPrice(e.target.value)} />
+          </Field>
           <Field label="Therapist commission (₱)" hint="Leave empty to use the standard amount for the length">
             <input
               type="number"
@@ -139,6 +151,7 @@ function VariantRow({ v, canEdit, onChange }: { v: Variant; canEdit: boolean; on
   const [label, setLabel] = useState(v.label)
   const [minutes, setMinutes] = useState(v.duration_min)
   const [price, setPrice] = useState(v.default_price)
+  const [memberPrice, setMemberPrice] = useState(v.member_price ?? '')
   const [commission, setCommission] = useState(v.commission)
   const [active, setActive] = useState(v.active)
   const { busy, error, run } = useAction()
@@ -148,7 +161,14 @@ function VariantRow({ v, canEdit, onChange }: { v: Variant; canEdit: boolean; on
     const ok = await run(() =>
       api(`/variants/${v.id}`, {
         method: 'PUT',
-        json: { label, duration_min: minutes, default_price: price, commission: commissionJson(commission), active },
+        json: {
+          label,
+          duration_min: minutes,
+          default_price: price,
+          member_price: memberJson(memberPrice),
+          commission: commissionJson(commission),
+          active,
+        },
       }),
     )
     if (ok) {
@@ -163,6 +183,11 @@ function VariantRow({ v, canEdit, onChange }: { v: Variant; canEdit: boolean; on
         <span>{v.label}</span>
         {v.label !== `${v.duration_min} min` && <span className="muted">{v.duration_min} min</span>}
         <span>{peso(v.default_price)}</span>
+        {v.member_price !== null && (
+          <span className="member-price" title="What members pay">
+            Member {peso(v.member_price)}
+          </span>
+        )}
         <span className="muted" title="Therapist commission per guest">
           Commission {peso(v.commission)}
         </span>
@@ -176,6 +201,16 @@ function VariantRow({ v, canEdit, onChange }: { v: Variant; canEdit: boolean; on
         <input value={label} onChange={(e) => setLabel(e.target.value)} aria-label="Option name" required />
         <input type="number" min={5} value={minutes} onChange={(e) => setMinutes(Number(e.target.value))} aria-label="Minutes" />
         <input type="number" min={0} step="0.01" value={price} onChange={(e) => setPrice(e.target.value)} aria-label="Default price" />
+        <input
+          type="number"
+          min={0}
+          step="0.01"
+          value={memberPrice}
+          onChange={(e) => setMemberPrice(e.target.value)}
+          placeholder="Member price"
+          title="What members pay. Leave empty if members pay the same."
+          aria-label="Member price"
+        />
         <input
           type="number"
           min={0}
@@ -205,6 +240,7 @@ function AddVariant({ service, onDone }: { service: Service; onDone: () => void 
   const [label, setLabel] = useState('90 min')
   const [minutes, setMinutes] = useState(90)
   const [price, setPrice] = useState('')
+  const [memberPrice, setMemberPrice] = useState('')
   const [commission, setCommission] = useState('')
   const { busy, error, run } = useAction()
 
@@ -213,11 +249,18 @@ function AddVariant({ service, onDone }: { service: Service; onDone: () => void 
     const ok = await run(() =>
       api(`/services/${service.id}/variants`, {
         method: 'POST',
-        json: { label, duration_min: minutes, default_price: price, commission: commissionJson(commission) },
+        json: {
+          label,
+          duration_min: minutes,
+          default_price: price,
+          member_price: memberJson(memberPrice),
+          commission: commissionJson(commission),
+        },
       }),
     )
     if (ok) {
       setPrice('')
+      setMemberPrice('')
       setCommission('')
       onDone()
     }
@@ -228,6 +271,16 @@ function AddVariant({ service, onDone }: { service: Service; onDone: () => void 
       <input value={label} onChange={(e) => setLabel(e.target.value)} aria-label="New option name" placeholder="Option name" required />
       <input type="number" min={5} value={minutes} onChange={(e) => setMinutes(Number(e.target.value))} aria-label="Minutes" />
       <input type="number" min={0} step="0.01" value={price} onChange={(e) => setPrice(e.target.value)} placeholder="Price" aria-label="Price" required />
+      <input
+        type="number"
+        min={0}
+        step="0.01"
+        value={memberPrice}
+        onChange={(e) => setMemberPrice(e.target.value)}
+        placeholder="Member price"
+        title="What members pay. Leave empty if members pay the same."
+        aria-label="Member price"
+      />
       <input
         type="number"
         min={0}
@@ -259,7 +312,10 @@ function MenuCard({ bedTypes, onChanged }: { bedTypes: BedType[]; onChanged: () 
       title="Service menu"
       actions={isAdmin && editing === null ? <button onClick={() => setEditing('new')}>Add service</button> : undefined}
     >
-      <p className="muted">The menu is shared by all branches. Each branch can change its own prices below.</p>
+      <p className="muted">
+        The menu is shared by all branches. Each branch can change its own prices below. A member price is what members pay; leave it
+        empty if members pay the same.
+      </p>
       {/* Suggests existing categories, so the booking screen's groups stay tidy. */}
       <datalist id="service-categories">
         {[...new Set((data ?? []).map((s) => s.category).filter((c): c is string => Boolean(c)))].sort().map((c) => (
@@ -304,31 +360,37 @@ function MenuCard({ bedTypes, onChanged }: { bedTypes: BedType[]; onChanged: () 
 
 function PriceRow({ p, branchId, canEdit, onChange }: { p: Price; branchId: string; canEdit: boolean; onChange: () => void }) {
   const [price, setPrice] = useState(p.branch_price ?? '')
+  const [member, setMember] = useState(p.branch_member_price ?? '')
   const { busy, error, run } = useAction()
+  const changed = price !== (p.branch_price ?? '') || member !== (p.branch_member_price ?? '')
 
-  async function save(next: { price: string; offered: boolean }) {
+  async function save(next: { price: string; member: string; offered: boolean }) {
     const ok = await run(() =>
       api(`/branches/${branchId}/prices/${p.variant_id}`, {
         method: 'PUT',
-        json: { price: next.price === '' ? null : next.price, offered: next.offered },
+        json: { price: next.price === '' ? null : next.price, member_price: next.member === '' ? null : next.member, offered: next.offered },
       }),
     )
     if (ok) onChange()
   }
 
+  const memberDefault = p.default_member_price ? `${Number(p.default_member_price)}` : '–'
   return (
     <tr>
       <td>
         {p.service_name} <span className="muted">· {p.variant_label}</span>
       </td>
-      <td>{peso(p.default_price)}</td>
+      <td>
+        {peso(p.default_price)}
+        {p.default_member_price && <div className="muted small">Member {peso(p.default_member_price)}</div>}
+      </td>
       <td>
         {canEdit ? (
           <form
             className="inline-form compact"
             onSubmit={(e) => {
               e.preventDefault()
-              void save({ price, offered: p.offered })
+              void save({ price, member, offered: p.offered })
             }}
           >
             <input
@@ -339,13 +401,25 @@ function PriceRow({ p, branchId, canEdit, onChange }: { p: Price; branchId: stri
               placeholder="Default"
               onChange={(e) => setPrice(e.target.value)}
               aria-label={`Branch price for ${p.service_name} ${p.variant_label}`}
+              title="Price at this branch. Empty = the default price."
             />
-            <button disabled={busy || price === (p.branch_price ?? '')}>Save</button>
+            <input
+              type="number"
+              min={0}
+              step="0.01"
+              value={member}
+              placeholder={`Member: ${memberDefault}`}
+              onChange={(e) => setMember(e.target.value)}
+              aria-label={`Member price for ${p.service_name} ${p.variant_label}`}
+              title="Member price at this branch. Empty = the default member price."
+            />
+            <button disabled={busy || !changed}>Save</button>
           </form>
-        ) : p.branch_price ? (
-          peso(p.branch_price)
         ) : (
-          <span className="muted">Same as default</span>
+          <>
+            {p.branch_price ? peso(p.branch_price) : <span className="muted">Same as default</span>}
+            {p.branch_member_price && <div className="muted small">Member {peso(p.branch_member_price)}</div>}
+          </>
         )}
         <ErrorNote message={error} />
       </td>
@@ -355,12 +429,61 @@ function PriceRow({ p, branchId, canEdit, onChange }: { p: Price; branchId: stri
             type="checkbox"
             checked={p.offered}
             disabled={!canEdit || busy}
-            onChange={(e) => void save({ price: p.branch_price ?? '', offered: e.target.checked })}
+            onChange={(e) => void save({ price: p.branch_price ?? '', member: p.branch_member_price ?? '', offered: e.target.checked })}
           />{' '}
           Offered here
         </label>
       </td>
     </tr>
+  )
+}
+
+/** What a membership costs at this branch. Empty = memberships are not sold here. */
+function MembershipCard() {
+  const { branch, canManage } = useAuth()
+  const branchId = branch?.id
+  const { data, error, reload } = useLoad(
+    () => (branchId ? api<MembershipSettings>(`/branches/${branchId}/membership`) : Promise.resolve(null)),
+    [branchId],
+  )
+  const [fee, setFee] = useState<string | null>(null)
+  const { busy, error: saveError, run } = useAction()
+  if (!branchId || !data) return <ErrorNote message={error} />
+  const value = fee ?? data.fee ?? ''
+  return (
+    <Card title={`Membership at ${branch?.name}`}>
+      <p className="muted">
+        The front desk sells memberships from a client's page. A membership is good for {data.months} months at every branch, and
+        members pay the member price of each service. New members get the next number ({data.next_number}) unless the desk types the
+        number on their card.
+      </p>
+      <ReadOnlyNote show={!canManage} />
+      {canManage ? (
+        <form
+          className="inline-form"
+          onSubmit={(e) => {
+            e.preventDefault()
+            void run(async () => {
+              await api(`/branches/${branchId}/membership`, { method: 'PUT', json: { fee: value === '' ? null : value } })
+              setFee(null)
+              await reload()
+            })
+          }}
+        >
+          <Field label="Membership fee (₱)" hint="Leave empty if memberships are not sold at this branch">
+            <input type="number" min={0} step="0.01" value={value} onChange={(e) => setFee(e.target.value)} placeholder="Not sold here" />
+          </Field>
+          <div className="form-actions">
+            <button className="primary" disabled={busy || value === (data.fee ?? '')}>
+              Save
+            </button>
+          </div>
+          <ErrorNote message={saveError} />
+        </form>
+      ) : (
+        <p>{data.fee ? `Fee ${peso(data.fee)}` : 'Memberships are not sold at this branch.'}</p>
+      )}
+    </Card>
   )
 }
 
@@ -384,7 +507,7 @@ function PricesCard({ version }: { version: number }) {
             <tr>
               <th>Service</th>
               <th>Default price</th>
-              <th>Price at this branch</th>
+              <th>Price at this branch (normal · member)</th>
               <th />
             </tr>
           </thead>
@@ -407,6 +530,7 @@ export default function ServicesPage() {
       <h1>Services and prices</h1>
       <MenuCard bedTypes={bedTypes ?? []} onChanged={() => setVersion((n) => n + 1)} />
       <PricesCard version={version} />
+      <MembershipCard />
     </div>
   )
 }

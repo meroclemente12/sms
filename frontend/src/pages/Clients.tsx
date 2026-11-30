@@ -5,7 +5,10 @@ import { api } from '../api'
 import type { Client, ClientDetail } from '../api'
 import { Card, Empty, ErrorNote, Field, StatusBadge } from '../components/ui'
 import { useAction, useLoad } from '../components/hooks'
-import { clockIn, dayLabel, dayOf, peso } from '../time'
+import { businessToday, clockIn, dayLabel, dayOf, peso } from '../time'
+import { isMember } from '../api'
+import { useAuth } from '../auth'
+import { EditMembership, MembershipHistory, MembershipLine, SellMembership } from '../desk/Membership'
 
 const TZ = 'Asia/Manila'
 
@@ -25,6 +28,7 @@ function ClientSearch() {
   const [adding, setAdding] = useState(false)
   const navigate = useNavigate()
   const { clientId } = useParams()
+  const today = useToday()
 
   useEffect(() => {
     const t = window.setTimeout(() => setTerm(q.trim()), 200)
@@ -54,7 +58,7 @@ function ClientSearch() {
         className="wide"
         value={q}
         onChange={(e) => setQ(e.target.value)}
-        placeholder="Search by mobile number or name"
+        placeholder="Search by mobile number, name or membership no."
         aria-label="Search clients"
         autoFocus
       />
@@ -69,6 +73,7 @@ function ClientSearch() {
                 <tr>
                   <th>Name</th>
                   <th>Mobile</th>
+                  <th>Member no.</th>
                   <th>Allergies</th>
                 </tr>
               </thead>
@@ -79,6 +84,15 @@ function ClientSearch() {
                       <Link to={`/clients/${c.id}`}>{c.name}</Link>
                     </td>
                     <td>{c.mobile ?? <span className="muted">–</span>}</td>
+                    <td>
+                      {c.membership_no ? (
+                        <span className={isMember(c, today) ? 'mono' : 'mono muted'} title={isMember(c, today) ? 'Member' : 'Membership ended'}>
+                          {c.membership_no}
+                        </span>
+                      ) : (
+                        <span className="muted">–</span>
+                      )}
+                    </td>
                     <td>{c.allergies ? <span className="allergy">{c.allergies}</span> : <span className="muted">–</span>}</td>
                   </tr>
                 ))}
@@ -91,11 +105,21 @@ function ClientSearch() {
   )
 }
 
+function useToday(): string {
+  const { branch } = useAuth()
+  return businessToday(branch?.timezone ?? TZ, branch?.day_starts_at.slice(0, 5) ?? '00:00')
+}
+
 function ClientCard({ id }: { id: string }) {
   const { data, error, reload } = useLoad(() => api<ClientDetail>(`/clients/${id}`), [id])
   const [editing, setEditing] = useState(false)
+  const [membership, setMembership] = useState<'sell' | 'edit' | null>(null)
+  const [version, setVersion] = useState(0)
+  const { canManage, isAccountant, branch } = useAuth()
+  const today = useToday()
   if (error) return <ErrorNote message={error} />
   if (!data) return null
+  const member = isMember(data, today)
   return (
     <Card
       title={data.name}
@@ -121,8 +145,44 @@ function ClientCard({ id }: { id: string }) {
           <dd>{data.allergies ? <span className="allergy">{data.allergies}</span> : 'None noted'}</dd>
           <dt>Notes</dt>
           <dd>{data.notes ?? '–'}</dd>
+          <dt>Membership</dt>
+          <dd className="membership-dd">
+            <MembershipLine client={data} today={today} />
+            {membership === null && !isAccountant && branch && (
+              <button className={member ? 'ghost small-btn' : 'primary small-btn'} onClick={() => setMembership('sell')}>
+                {member ? 'Renew' : data.membership_no ? 'Renew membership' : 'Sell membership'}
+              </button>
+            )}
+            {membership === null && canManage && (
+              <button className="ghost small-btn" onClick={() => setMembership('edit')}>
+                Edit no.
+              </button>
+            )}
+          </dd>
         </dl>
       )}
+      {membership === 'sell' && (
+        <SellMembership
+          client={data}
+          onCancel={() => setMembership(null)}
+          onSold={() => {
+            setMembership(null)
+            setVersion((v) => v + 1)
+            void reload()
+          }}
+        />
+      )}
+      {membership === 'edit' && (
+        <EditMembership
+          client={data}
+          onCancel={() => setMembership(null)}
+          onSaved={() => {
+            setMembership(null)
+            void reload()
+          }}
+        />
+      )}
+      <MembershipHistory client={data} tz={branch?.timezone ?? TZ} version={version} onChanged={() => setVersion((v) => v + 1)} />
       <h3 className="spaced">Visits</h3>
       {data.visits.length === 0 ? (
         <Empty>No visits yet.</Empty>

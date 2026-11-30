@@ -49,6 +49,7 @@ from app.scheduling import (
     find_pairs,
     find_slots,
     pick_pairs,
+    reprice_for_client,
     reschedule,
     without_booking,
 )
@@ -197,6 +198,7 @@ class ItemOut(BaseModel):
     ends_at: datetime
     blocked_until: datetime
     price: Decimal
+    at_member_price: bool = False
     therapist_requested: bool
     preferred_gender: str | None
 
@@ -214,6 +216,8 @@ class ClientRef(BaseModel):
     mobile: str | None
     notes: str | None
     allergies: str | None
+    membership_no: str | None = None
+    member_until: dt.date | None = None
 
 
 class DiscountOut(BaseModel):
@@ -301,6 +305,8 @@ def _out(db: Session, b: Booking, *, with_events: bool = False) -> BookingOut:
             mobile=client.mobile,
             notes=client.notes,
             allergies=client.allergies,
+            membership_no=client.membership_no,
+            member_until=client.member_until,
         ),
         channel_id=channel.id,
         channel_name=channel.name,
@@ -332,6 +338,7 @@ def _out(db: Session, b: Booking, *, with_events: bool = False) -> BookingOut:
                 ends_at=i.ends_at,
                 blocked_until=i.blocked_until,
                 price=i.price,
+                at_member_price=i.at_member_price,
                 therapist_requested=i.therapist_requested,
                 preferred_gender=i.preferred_gender,
             )
@@ -438,6 +445,9 @@ def edit_booking(ctx: DeskSession, booking_id: uuid.UUID, body: BookingEdit) -> 
             )
         )
         db.flush()
+        if "client_id" in changes:
+            # A member gets member prices; another client may not.
+            reprice_for_client(db, booking)
         refresh_discount(db, booking)
     return _out(db, booking, with_events=True)
 

@@ -44,6 +44,7 @@ export default function ClientPicker({
       <div className="picked-client">
         <div>
           <strong>{value.name}</strong> <span className="muted">{value.mobile}</span>
+          {value.membership_no && <span className="badge member">Member no. {value.membership_no}</span>}
           {value.allergies && <p className="allergy">Allergies: {value.allergies}</p>}
           {value.notes && <p className="muted small">{value.notes}</p>}
         </div>
@@ -82,6 +83,7 @@ export default function ClientPicker({
             <li key={c.id}>
               <button type="button" onClick={() => onChange(c)}>
                 <strong>{c.name}</strong> <span className="muted">{c.mobile ?? 'no mobile'}</span>
+                {c.membership_no && <span className="muted"> · no. {c.membership_no}</span>}
               </button>
             </li>
           ))}

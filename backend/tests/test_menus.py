@@ -6,7 +6,14 @@ from sqlalchemy import select
 
 from app import models as m
 from app.menus import THE_RISE, import_menu
-from app.scheduling import GuestRequest, GuestWish, branch_price, create_booking, pick_pairs
+from app.scheduling import (
+    GuestRequest,
+    GuestWish,
+    branch_price,
+    branch_prices,
+    create_booking,
+    pick_pairs,
+)
 
 from .conftest import at
 
@@ -28,22 +35,29 @@ def test_the_rise_menu_loads_with_member_prices_and_packages(session, spa):
     assert len(result.created) == 14 and not result.updated
     assert result.skills_added == 14 * 3
 
-    pamana = _variant(session, "Hilot Pamaná", "Member · 75 min")
+    pamana = _variant(session, "Hilot Pamaná", "75 min")
     assert pamana.duration_min == 75
-    assert branch_price(session, spa.branch.id, pamana) == Decimal(880)
-    non = _variant(session, "Hilot Pamaná", "Non-member · 75 min")
-    assert branch_price(session, spa.branch.id, non) == Decimal(930)
+    assert branch_prices(session, spa.branch.id, pamana) == (Decimal(930), Decimal(880))
+    assert (
+        len(
+            session.scalars(
+                select(m.ServiceVariant).where(m.ServiceVariant.service_id == pamana.service_id)
+            ).all()
+        )
+        == 1
+    )
 
     ginhawa = session.scalars(
         select(m.ServiceVariant).join(m.Service).where(m.Service.name == "Hilot Ginhawa")
     ).all()
-    assert [(v.label, v.default_price) for v in ginhawa] == [("60 min", Decimal(750))]
+    assert [(v.label, v.default_price, v.member_price) for v in ginhawa] == [
+        ("60 min", Decimal(750), None)
+    ]
 
     p7 = session.scalar(select(m.Service).where(m.Service.name.like("Package 7:%")))
     assert p7.category == "Premium package"
-    assert {(v.label, v.duration_min, v.default_price) for v in p7.variants} == {
-        ("Member · 210 min", 210, Decimal(2800)),
-        ("Non-member · 210 min", 210, Decimal(3000)),
+    assert {(v.label, v.duration_min, v.default_price, v.member_price) for v in p7.variants} == {
+        ("210 min", 210, Decimal(3000), Decimal(2800)),
     }
     # Package lengths with no default commission are reported for Setup.
     assert p7.name in result.no_commission
@@ -58,10 +72,9 @@ def test_the_rise_menu_loads_with_member_prices_and_packages(session, spa):
     )
     assert hidden.offered is False
 
-    # A package books like any other service, at the member price.
-    p4 = _variant(
-        session, "Package 4: Hilot Pamaná with Body Scrub + Free Hair Spa", "Member · 120 min"
-    )
+    # A package books like any other service, at the member price for a member.
+    spa.client.membership_no = "00001"
+    p4 = _variant(session, "Package 4: Hilot Pamaná with Body Scrub + Free Hair Spa", "120 min")
     (pair,) = pick_pairs(session, spa.branch.id, p4.id, at(10), [GuestWish()])
     booking = create_booking(
         session,
@@ -76,7 +89,7 @@ def test_the_rise_menu_loads_with_member_prices_and_packages(session, spa):
     session.flush()
     session.refresh(booking)
     item = booking.items[0]
-    assert item.price == Decimal(1650)
+    assert item.price == Decimal(1650) and item.at_member_price
     assert item.ends_at - item.starts_at == at(12) - at(10)
 
 

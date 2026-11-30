@@ -11,6 +11,7 @@ from app.api import (
     discounts,
     fund_plans,
     funds,
+    memberships,
     offline,
     pay,
     payments,
@@ -36,6 +37,7 @@ app.include_router(auth.router)
 app.include_router(setup.router)
 app.include_router(bookings.router)
 app.include_router(clients.router)
+app.include_router(memberships.router)
 app.include_router(payments.router)
 app.include_router(discounts.router)
 app.include_router(pay.router)

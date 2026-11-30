@@ -17,7 +17,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select, true
+from sqlalchemy import func, select, true
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased
 
@@ -36,6 +36,7 @@ from app.models import (
     BookingItem,
     Branch,
     Client,
+    MembershipSale,
     Payment,
     PaymentKind,
     PaymentMethod,
@@ -145,7 +146,9 @@ class PaymentIn(BaseModel):
 
 class PaymentOut(BaseModel):
     id: uuid.UUID
-    booking_id: uuid.UUID
+    booking_id: uuid.UUID | None
+    # Set instead of booking_id when the payment is for a membership sale.
+    membership_sale_id: uuid.UUID | None = None
     method_id: uuid.UUID
     method_name: str
     kind: str
@@ -162,7 +165,8 @@ class PaymentOut(BaseModel):
 
 
 class PaymentRow(PaymentOut):
-    """A payment in the accountant's list, with the booking it belongs to."""
+    """A payment in the accountant's list, with the booking it belongs to (or, for a
+    membership sale, service_name "Membership" and the time of the sale)."""
 
     client_name: str
     service_name: str
@@ -183,6 +187,7 @@ def _fields(p: Payment, m: PaymentMethod, recorder: str | None, checker: str | N
     return dict(
         id=p.id,
         booking_id=p.booking_id,
+        membership_sale_id=p.membership_sale_id,
         method_id=m.id,
         method_name=m.name,
         kind=m.kind,
@@ -198,11 +203,15 @@ def _fields(p: Payment, m: PaymentMethod, recorder: str | None, checker: str | N
 
 
 def payments_for_booking(session: Session, booking_id: uuid.UUID) -> list[PaymentOut]:
-    rows = session.execute(
-        _payment_query()
-        .where(Payment.booking_id == booking_id)
-        .order_by(Payment.recorded_at, Payment.id)
-    )
+    return _payments_where(session, Payment.booking_id == booking_id)
+
+
+def payments_for_sale(session: Session, sale_id: uuid.UUID) -> list[PaymentOut]:
+    return _payments_where(session, Payment.membership_sale_id == sale_id)
+
+
+def _payments_where(session: Session, cond) -> list[PaymentOut]:
+    rows = session.execute(_payment_query().where(cond).order_by(Payment.recorded_at, Payment.id))
     out = [PaymentOut(**_fields(*row)) for row in rows]
     files = attachment_counts(session, payment_ids=[p.id for p in out])
     for p in out:
@@ -310,11 +319,12 @@ def list_payments(
     )
     q = (
         _payment_query()
-        .add_columns(Client.name, Service.name, first_item.c.starts_at)
-        .join(Booking, Booking.id == Payment.booking_id)
-        .join(Client, Client.id == Booking.client_id)
-        .join(first_item, true())
-        .join(Service, Service.id == first_item.c.service_id)
+        .add_columns(Client.name, Service.name, first_item.c.starts_at, MembershipSale.sold_at)
+        .outerjoin(Booking, Booking.id == Payment.booking_id)
+        .outerjoin(MembershipSale, MembershipSale.id == Payment.membership_sale_id)
+        .join(Client, Client.id == func.coalesce(Booking.client_id, MembershipSale.client_id))
+        .outerjoin(first_item, true())
+        .outerjoin(Service, Service.id == first_item.c.service_id)
         .where(
             Payment.branch_id == branch_id,
             Payment.recorded_at >= start,
@@ -327,7 +337,7 @@ def list_payments(
     totals: dict[uuid.UUID, MethodTotal] = {}
     counts = {s: 0 for s in PaymentStatus}
     items: list[PaymentRow] = []
-    for p, m, recorder, checker, client_name, service_name, starts_at in rows:
+    for p, m, recorder, checker, client_name, service_name, starts_at, sold_at in rows:
         t = totals.setdefault(
             m.id,
             MethodTotal(method_id=m.id, method_name=m.name, kind=m.kind, count=0, amount=0),
@@ -347,8 +357,8 @@ def list_payments(
             PaymentRow(
                 **_fields(p, m, recorder, checker),
                 client_name=client_name,
-                service_name=service_name,
-                booking_starts_at=starts_at,
+                service_name=service_name or "Membership",
+                booking_starts_at=starts_at or sold_at,
             )
         )
     files = attachment_counts(session, payment_ids=[p.id for p in items])

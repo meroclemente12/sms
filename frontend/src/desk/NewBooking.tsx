@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import type { FormEvent } from 'react'
-import { api } from '../api'
+import { api, isMember, priceAt } from '../api'
 import type { Booking, Channel, Client, GuestWish, PreferredGender, Price, Service, Slot, Therapist } from '../api'
 import { Drawer, ErrorNote, Field } from '../components/ui'
 import { useAction, useLoad } from '../components/hooks'
@@ -69,6 +69,12 @@ function Count({ label, value, max, onChange }: { label: string; value: number; 
 }
 
 /** New booking (phone, email) or walk-in, in one panel. */
+/** An option's price in the menu: the member price for a member, when it has one. */
+function optionPrice(p: Price, member: boolean): string {
+  const { price, member: m } = priceAt(p)
+  return member && m != null ? `${peso(m)} member` : peso(price)
+}
+
 export default function NewBooking({
   branchId,
   tz,
@@ -151,8 +157,12 @@ export default function NewBooking({
       })),
     [shownGuests, guestCount, start.bedId],
   )
-  const unitPrice = price ? Number(price.branch_price ?? price.default_price) : 0
-  const total = couples ? unitPrice : unitPrice * size
+  // Members pay the member price (the client who booked; in a group, their own place).
+  const member = isMember(client, day)
+  const charge = price ? priceAt(price) : null
+  const memberPrice = member && charge?.member != null ? Number(charge.member) : null
+  const unitPrice = charge ? Number(charge.price) : 0
+  const total = couples ? (memberPrice ?? unitPrice) : (memberPrice ?? unitPrice) + unitPrice * (size - 1)
 
   function changeSize(n: number) {
     const next = Math.max(1, Math.min(MAX_GROUP, n))
@@ -284,7 +294,7 @@ export default function NewBooking({
                   <optgroup key={category} label={category}>
                     {options.map((p) => (
                       <option key={p.variant_id} value={p.variant_id} title={descriptions.get(p.service_id) || undefined}>
-                        {p.service_name} · {p.variant_label} · {peso(p.branch_price ?? p.default_price)}
+                        {p.service_name} · {p.variant_label} · {optionPrice(p, member)}
                       </option>
                     ))}
                   </optgroup>
@@ -292,6 +302,19 @@ export default function NewBooking({
               </select>
             </Field>
             {service?.description && <p className="service-description">{service.description}</p>}
+            {client && member && charge && (
+              <p className="member-note">
+                <span className="badge member">Member</span> {client.name} (no. {client.membership_no}){' '}
+                {memberPrice !== null ? (
+                  <>
+                    pays the member price: <strong>{peso(memberPrice)}</strong> instead of {peso(unitPrice)}
+                    {group && ' (the other guests pay the normal price)'}.
+                  </>
+                ) : (
+                  'is a member, but this service has no member price.'
+                )}
+              </p>
+            )}
             {!couples && (
               <div className="group-size">
                 <Count label="Guests" value={size} max={MAX_GROUP} onChange={(n) => changeSize(Math.max(1, n))} />

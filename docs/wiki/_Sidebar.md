@@ -12,6 +12,7 @@
 - [[Bookings and Scheduling]]
 - [[Business Day]]
 - [[Payments and Discounts]]
+- [[Memberships]]
 - [[Therapist Pay]]
 - [[Accounting]]
 - [[Attachments]]

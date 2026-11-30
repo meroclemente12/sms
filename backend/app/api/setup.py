@@ -421,6 +421,11 @@ class VariantIn(BaseModel):
     commission: Decimal | None = Field(
         default=None, ge=0, description="Therapist's commission; empty = the default for the length"
     )
+    member_price: Decimal | None = Field(
+        default=None,
+        ge=0,
+        description="What members pay; empty = the normal price. Not sent = keep",
+    )
     active: bool = True
 
 
@@ -430,12 +435,15 @@ class VariantOut(Out):
     label: str
     duration_min: int
     default_price: Decimal
+    member_price: Decimal | None
     commission: Decimal
     active: bool
 
 
 def _apply_variant(v: ServiceVariant, body: VariantIn) -> None:
-    _apply(v, body, exclude={"commission"})
+    _apply(v, body, exclude={"commission", "member_price"})
+    if "member_price" in body.model_fields_set:
+        v.member_price = body.member_price
     v.commission = (
         body.commission if body.commission is not None else default_commission(body.duration_min)
     )
@@ -534,11 +542,16 @@ class PriceOut(BaseModel):
     variant_label: str
     default_price: Decimal
     branch_price: Decimal | None
+    default_member_price: Decimal | None = None
+    branch_member_price: Decimal | None = None
     offered: bool
 
 
 class PriceIn(BaseModel):
     price: Decimal | None = Field(default=None, ge=0, description="Empty = use the default")
+    member_price: Decimal | None = Field(
+        default=None, ge=0, description="Empty = the option's member price. Not sent = keep"
+    )
     offered: bool = True
 
 
@@ -569,6 +582,8 @@ def list_prices(ctx: StaffSession, branch_id: uuid.UUID) -> list[PriceOut]:
                 variant_label=v.label,
                 default_price=v.default_price,
                 branch_price=o.price if o else None,
+                default_member_price=v.member_price,
+                branch_member_price=o.member_price if o else None,
                 offered=o.offered if o else True,
             )
         )
@@ -592,6 +607,8 @@ def set_price(ctx: ManagerSession, branch_id: uuid.UUID, variant_id: uuid.UUID, 
         )
         session.add(row)
     row.price = body.price
+    if "member_price" in body.model_fields_set:
+        row.member_price = body.member_price
     row.offered = body.offered
     _flush(session)
 

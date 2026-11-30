@@ -63,9 +63,10 @@ python -m app.cli import-menu --spa banahaw --branch "The Rise" [--menu the-rise
 
 What it does:
 
-- Each menu item becomes a service. An item with member and non-member prices gets two
-  variants (`Member · 75 min`, `Non-member · 75 min`) until memberships exist; an item
-  with one price gets one variant.
+- Each menu item becomes a service with one variant (`75 min`). An item with member and
+  non-member prices gets the member price as the variant's member price (see
+  [[Memberships]]). Migration 0015 merged the older `Member · 75 min` / `Non-member ·
+  75 min` pairs the same way.
 - Packages are services in a `... package` category with their own length and price.
 - Prices are set as this branch's prices. A service it creates is hidden at the spa's
   other branches.

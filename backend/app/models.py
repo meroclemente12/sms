@@ -169,6 +169,8 @@ class Branch(TimestampMixin, Base):
     # A booking made offline that clashes when it syncs: move it to another free therapist
     # or bed at the same time by itself, when the guest did not ask for a therapist.
     auto_fix_clashes: Mapped[bool] = mapped_column(Boolean, default=False)
+    # What a membership costs at this branch. Empty = memberships are not sold here.
+    membership_fee: Mapped[Decimal | None] = mapped_column(Numeric(10, 2))
 
 
 # --- Places --------------------------------------------------------------------------
@@ -267,6 +269,8 @@ class ServiceVariant(TimestampMixin, Base):
     default_price: Mapped[Decimal] = mapped_column(Numeric(10, 2))
     # Paid to the therapist for each guest served with this option (set by its length).
     commission: Mapped[Decimal] = mapped_column(Numeric(10, 2), default=Decimal(0))
+    # What members pay. Empty = members pay the normal price.
+    member_price: Mapped[Decimal | None] = mapped_column(Numeric(10, 2))
     active: Mapped[bool] = mapped_column(Boolean, default=True)
 
     service: Mapped[Service] = relationship(back_populates="variants")
@@ -285,6 +289,8 @@ class BranchServicePrice(TimestampMixin, Base):
         ForeignKey("service_variants.id", ondelete="CASCADE")
     )
     price: Mapped[Decimal | None] = mapped_column(Numeric(10, 2))
+    # This branch's member price. Empty = the option's member price (if any).
+    member_price: Mapped[Decimal | None] = mapped_column(Numeric(10, 2))
     offered: Mapped[bool] = mapped_column(Boolean, default=True)
 
 
@@ -368,6 +374,38 @@ class Client(TimestampMixin, Base):
     gender: Mapped[str | None] = mapped_column(String(10))
     notes: Mapped[str | None] = mapped_column(Text)
     allergies: Mapped[str | None] = mapped_column(Text)
+    # Set when the client joins the membership program (the number on their card).
+    membership_no: Mapped[str | None] = mapped_column(String(30))
+    # Last day the membership is good for. Empty = no end date.
+    member_until: Mapped[date | None] = mapped_column(Date)
+
+    def is_member_on(self, day: date) -> bool:
+        return self.membership_no is not None and (
+            self.member_until is None or self.member_until >= day
+        )
+
+
+class MembershipSale(TimestampMixin, Base):
+    """A membership sold (or renewed) at the front desk. Paid with ordinary payments."""
+
+    __tablename__ = "membership_sales"
+    __table_args__ = (CheckConstraint("fee >= 0", name="membership_fee_not_negative"),)
+
+    id: Mapped[uuid.UUID] = _pk()
+    tenant_id: Mapped[uuid.UUID] = _tenant_fk()
+    branch_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("branches.id"), index=True)
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("clients.id"), index=True)
+    membership_no: Mapped[str] = mapped_column(String(30))
+    fee: Mapped[Decimal] = mapped_column(Numeric(10, 2))
+    renewal: Mapped[bool] = mapped_column(Boolean, default=False)
+    starts_on: Mapped[date] = mapped_column(Date)
+    member_until: Mapped[date] = mapped_column(Date)
+    business_date: Mapped[date] = mapped_column(Date, index=True)
+    sold_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
+    sold_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), default=func.clock_timestamp()
+    )
+    notes: Mapped[str | None] = mapped_column(Text)
 
 
 class TherapistAttendance(TimestampMixin, Base):
@@ -471,6 +509,8 @@ class BookingItem(TimestampMixin, Base):
     # The therapist's commission, fixed when the service is completed so a later change
     # in Services setup does not rewrite past pay.
     commission: Mapped[Decimal | None] = mapped_column(Numeric(10, 2))
+    # Charged the member price (the guest was a member when booked).
+    at_member_price: Mapped[bool] = mapped_column(Boolean, default=False)
 
     booking: Mapped[Booking] = relationship(back_populates="items")
     bed: Mapped[Bed] = relationship()
@@ -523,19 +563,26 @@ class PaymentMethod(TimestampMixin, Base):
 
 
 class Payment(TimestampMixin, Base):
-    """Money received for a booking, logged by the desk and (if cashless) checked later."""
+    """Money received for a booking or a membership sale, logged by the desk and (if
+    cashless) checked later. Exactly one of ``booking_id`` / ``membership_sale_id``."""
 
     __tablename__ = "payments"
     __table_args__ = (
         CheckConstraint("amount > 0", name="payment_positive"),
+        CheckConstraint(
+            "num_nonnulls(booking_id, membership_sale_id) = 1", name="payment_one_owner"
+        ),
         _enum_check("status", PaymentStatus),
     )
 
     id: Mapped[uuid.UUID] = _pk()
     tenant_id: Mapped[uuid.UUID] = _tenant_fk()
     branch_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("branches.id"), index=True)
-    booking_id: Mapped[uuid.UUID] = mapped_column(
+    booking_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("bookings.id", ondelete="CASCADE"), index=True
+    )
+    membership_sale_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("membership_sales.id", ondelete="CASCADE"), index=True
     )
     method_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("payment_methods.id"))
     amount: Mapped[Decimal] = mapped_column(Numeric(10, 2))

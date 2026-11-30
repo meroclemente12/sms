@@ -312,6 +312,7 @@ class EntryOut(BaseModel):
     other_account_name: str | None
     booking_id: uuid.UUID | None
     client_name: str | None
+    membership: bool = False
     payment_status: str | None
     voided: bool
     void_reason: str | None
@@ -384,6 +385,7 @@ def _entries_out(
             other_account_name=names.get(e.other_account_id) if e.other_account_id else None,
             booking_id=e.booking_id,
             client_name=e.client_name,
+            membership=e.membership,
             payment_status=e.payment_status,
             voided=e.voided_at is not None,
             void_reason=e.void_reason,

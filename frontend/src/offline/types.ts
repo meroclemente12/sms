@@ -89,7 +89,7 @@ export interface GuestView {
 
 /** Names and times worked out when the change was made, for showing it locally. */
 export interface OpView {
-  client?: Pick<Client, 'id' | 'name' | 'mobile' | 'notes' | 'allergies'>
+  client?: Pick<Client, 'id' | 'name' | 'mobile' | 'notes' | 'allergies' | 'membership_no' | 'member_until'>
   channel_name?: string
   service_id?: string
   service_name?: string

@@ -2,7 +2,7 @@
 // it can be reached; offline (or while earlier offline changes are still waiting), it is
 // saved on this computer, shown at once, and sent later in order.
 
-import { api, OfflineError } from '../api'
+import { api, isMember, OfflineError, priceAt } from '../api'
 import type { Booking, BookingStatus, Client, GuestWish, PaymentLineIn, PreferredGender } from '../api'
 import { businessDayOf } from '../time'
 import { activeOps, enqueue, hasWaiting, newId } from './outbox'
@@ -76,10 +76,38 @@ export function addClient(json: { name: string; mobile: string | null; email: st
 
 // --- Bookings ----------------------------------------------------------------------------
 
-function guestPrices(pack: OfflinePack, variantId: string, guests: number, couples: boolean): string[] {
+/** Each guest's price, as the server works it out: members pay the member price (see
+ * app.scheduling.guest_charges). */
+function guestPrices(
+  pack: OfflinePack,
+  variantId: string,
+  guestClientIds: (string | null)[],
+  couples: boolean,
+  client: Pick<Client, 'id' | 'membership_no' | 'member_until'>,
+  startsAt: string,
+): string[] {
   const p = pack.prices.find((x) => x.variant_id === variantId)
-  const total = Number(p?.branch_price ?? p?.default_price ?? 0)
-  if (!couples) return Array(guests).fill(total.toFixed(2))
+  const { price, member } = p ? priceAt(p) : { price: '0', member: null }
+  const day = businessDayOf(startsAt, pack.branch.timezone, pack.branch.day_starts_at.slice(0, 5))
+  const memberOn = (id: string | null) => {
+    if (!id) return false
+    const c = id === client.id ? client : pack.clients.find((x) => x.id === id)
+    return isMember(c, day)
+  }
+  let bookerSeen = guestClientIds.includes(client.id)
+  const flags = couples
+    ? guestClientIds.map(() => memberOn(client.id))
+    : guestClientIds.map((g) => {
+        if (!g && !bookerSeen) {
+          bookerSeen = true
+          return memberOn(client.id)
+        }
+        return memberOn(g)
+      })
+  const charge = (f: boolean) => Number(member !== null && f ? member : price)
+  if (!couples) return flags.map((f) => charge(f).toFixed(2))
+  const total = charge(flags[0])
+  const guests = flags.length
   const share = Math.floor((total / guests) * 100) / 100
   return [(total - share * (guests - 1)).toFixed(2), ...Array(guests - 1).fill(share.toFixed(2))]
 }
@@ -136,7 +164,15 @@ export function createBooking(json: NewBookingIn, client: Client): Promise<Booki
       const couples = t.service.guest_count === 2
       const view: OpView = {
         label: `${json.check_in_now ? 'Walk-in' : 'Booking'} for ${client.name}`,
-        client: { id: client.id, name: client.name, mobile: client.mobile, notes: client.notes, allergies: client.allergies },
+        client: {
+          id: client.id,
+          name: client.name,
+          mobile: client.mobile,
+          notes: client.notes,
+          allergies: client.allergies,
+          membership_no: client.membership_no ?? null,
+          member_until: client.member_until ?? null,
+        },
         channel_name: pack.channels.find((c) => c.id === json.channel_id)?.name ?? '',
         service_id: t.service.id,
         service_name: t.service.name,
@@ -147,7 +183,14 @@ export function createBooking(json: NewBookingIn, client: Client): Promise<Booki
         blocked_from: t.blocked_from,
         blocked_until: t.blocked_until,
         notes: json.notes,
-        guests: guestViews(pack, json.guests, json.guests, guestPrices(pack, json.variant_id, json.guests.length, couples)),
+        guests: guestViews(pack, json.guests, json.guests, guestPrices(
+            pack,
+            json.variant_id,
+            json.guests.map((g) => g.guest_client_id),
+            couples,
+            client,
+            json.starts_at,
+          ),),
       }
       const op = await queue('booking.create', json.branch_id, body, view, body.id)
       return bookingFromView(op)
@@ -211,7 +254,14 @@ export function moveBooking(
       const prices =
         variantId === booking.variant_id
           ? booking.items.map((i) => i.price)
-          : guestPrices(pack, variantId, booking.items.length, t.service.guest_count === 2)
+          : guestPrices(
+              pack,
+              variantId,
+              booking.items.map(() => null),
+              t.service.guest_count === 2,
+              booking.client,
+              json.starts_at,
+            )
       const view: OpView = {
         label: `Move ${booking.client.name}`,
         client: booking.client,

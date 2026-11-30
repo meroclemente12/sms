@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { api } from '../api'
+import { api, priceAt } from '../api'
 import type { Booking, BookingEvent, BookingStatus, Channel, Price, Slot } from '../api'
 import { Drawer, ErrorNote, Field, StatusBadge } from '../components/ui'
 import { useAction, useLoad } from '../components/hooks'
@@ -117,6 +117,11 @@ export default function BookingDrawer({
                 </>
               )}
               {peso(b.total)}
+              {b.items.some((i) => i.at_member_price) && (
+                <span className="tag member" title="Charged the member price">
+                  member price{b.items.length > 1 && b.guest_count > 1 && b.items.some((i) => !i.at_member_price) ? ' (member only)' : ''}
+                </span>
+              )}
               {b.discount && <span className="tag">{b.discount.code}</span>}
               {b.amount_paid !== null && <span className="muted"> · paid {peso(b.amount_paid)}</span>}
             </dd>
@@ -124,6 +129,7 @@ export default function BookingDrawer({
             <dd>
               <Link to={`/clients/${b.client.id}`}>{b.client.name}</Link>{' '}
               <span className="muted">{b.client.mobile}</span>
+              {b.client.membership_no && <span className="badge member">Member no. {b.client.membership_no}</span>}
               {b.client.allergies && <p className="allergy">Allergies: {b.client.allergies}</p>}
               {b.client.notes && <p className="muted small">{b.client.notes}</p>}
             </dd>
@@ -319,7 +325,8 @@ function MoveForm({
             <select value={variantId} onChange={(e) => setVariantId(e.target.value)}>
               {options.map((p) => (
                 <option key={p.variant_id} value={p.variant_id}>
-                  {p.variant_label} · {peso(p.branch_price ?? p.default_price)}
+                  {p.variant_label} · {peso(priceAt(p).price)}
+                  {priceAt(p).member != null && ` (member ${peso(priceAt(p).member!)})`}
                 </option>
               ))}
             </select>

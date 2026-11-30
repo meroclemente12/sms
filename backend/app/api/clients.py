@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Literal
 
@@ -61,6 +61,9 @@ class ClientOut(BaseModel):
     gender: str | None
     notes: str | None
     allergies: str | None
+    # Enrolled in the membership program (Memberships are sold at the desk).
+    membership_no: str | None = None
+    member_until: date | None = None
 
 
 class VisitOut(BaseModel):
@@ -106,12 +109,13 @@ def _clean(body: ClientIn) -> dict:
 
 @router.get("/clients", response_model=list[ClientOut])
 def search_clients(ctx: StaffSession, q: str = "", limit: int = 20) -> list[Client]:
-    """Search by part of the name or mobile number. Empty = most recently added."""
+    """Search by part of the name, mobile number or membership number. Empty = most
+    recently added."""
     session, _ = ctx
     q = q.strip()
     stmt = select(Client)
     if q:
-        conds = [Client.name.ilike(f"%{q}%")]
+        conds = [Client.name.ilike(f"%{q}%"), func.lower(Client.membership_no) == q.lower()]
         d = digits(q)
         if len(d) >= 3:
             # Match "0917 123", "917123" and "+63917123" alike.

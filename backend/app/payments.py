@@ -36,6 +36,8 @@ class PaymentLine:
 
 
 def _event(session: Session, payment: Payment, event_type: str, user_id, **extra) -> None:
+    if payment.booking_id is None:
+        return  # a membership sale's payment: its history is the payment row itself
     session.add(
         BookingEvent(
             tenant_id=payment.tenant_id,
@@ -81,16 +83,40 @@ def record_payment(
     """Log a payment. ``recorded_at``: when it was taken, if the desk was offline then."""
     if booking.status in (BookingStatus.cancelled, BookingStatus.no_show):
         raise PaymentError("This booking was cancelled, so it cannot take a payment")
-    method = _checked_line(session, booking.branch_id, line)
+    return new_payment(
+        session,
+        tenant_id=booking.tenant_id,
+        branch_id=booking.branch_id,
+        line=line,
+        user_id=user_id,
+        recorded_at=recorded_at,
+        booking_id=booking.id,
+    )
+
+
+def new_payment(
+    session: Session,
+    *,
+    tenant_id: uuid.UUID,
+    branch_id: uuid.UUID,
+    line: PaymentLine,
+    user_id: uuid.UUID | None,
+    recorded_at: datetime | None = None,
+    booking_id: uuid.UUID | None = None,
+    membership_sale_id: uuid.UUID | None = None,
+) -> Payment:
+    """Log a payment for a booking or a membership sale (exactly one)."""
+    method = _checked_line(session, branch_id, line)
     if not method.active:
         raise PaymentError(f"{method.name} is no longer in use at this branch")
     if line.id is not None and session.get(Payment, line.id) is not None:
         raise PaymentError("This payment was already logged")
     payment = Payment(
         id=line.id or uuid.uuid4(),
-        tenant_id=booking.tenant_id,
-        branch_id=booking.branch_id,
-        booking_id=booking.id,
+        tenant_id=tenant_id,
+        branch_id=branch_id,
+        booking_id=booking_id,
+        membership_sale_id=membership_sale_id,
         method_id=method.id,
         amount=line.amount,
         reference=(line.reference or None),

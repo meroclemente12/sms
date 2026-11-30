@@ -2309,3 +2309,44 @@ button.att-button.has-files {
 .bed > .error {
   flex-basis: 100%;
 }
+
+/* Memberships */
+
+.badge.member,
+.tag.member {
+  background: var(--on);
+  color: var(--accent);
+}
+
+.badge.member-ended {
+  background: var(--off);
+  color: var(--muted);
+}
+
+.badge.member {
+  margin: 0 6px;
+}
+
+.member-price {
+  color: var(--accent);
+  font-weight: 500;
+}
+
+.member-note {
+  margin: 4px 0 0;
+  padding: 8px 10px;
+  border-radius: var(--radius);
+  background: var(--on);
+}
+
+.member-note .badge.member {
+  margin-left: 0;
+  background: var(--surface);
+}
+
+.membership-dd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
