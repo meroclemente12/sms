@@ -186,8 +186,16 @@ class BedType(TimestampMixin, Base):
 
 
 class Room(TimestampMixin, Base):
+    """A treatment room. Two single rooms can be linked: then the pair can also be
+    booked as one couples room (one bed in each), but never both ways at once."""
+
     __tablename__ = "rooms"
-    __table_args__ = (_enum_check("room_type", RoomType),)
+    __table_args__ = (
+        _enum_check("room_type", RoomType),
+        CheckConstraint(
+            "linked_room_id IS NULL OR linked_room_id <> id", name="room_not_linked_to_itself"
+        ),
+    )
 
     id: Mapped[uuid.UUID] = _pk()
     tenant_id: Mapped[uuid.UUID] = _tenant_fk()
@@ -197,6 +205,10 @@ class Room(TimestampMixin, Base):
     name: Mapped[str] = mapped_column(String(100))
     room_type: Mapped[str] = mapped_column(String(20), default=RoomType.single)
     active: Mapped[bool] = mapped_column(Boolean, default=True)
+    # The room it can be joined with into a couples room. Both rooms point at each other.
+    linked_room_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("rooms.id", ondelete="SET NULL"), unique=True
+    )
 
     beds: Mapped[list[Bed]] = relationship(back_populates="room")
 

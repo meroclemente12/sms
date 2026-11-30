@@ -112,13 +112,40 @@ function freeTherapists(ctx: Ctx, service: Service, w: Window, therapistId?: str
     .sort((a, b) => load(a.id) - load(b.id) || a.name.localeCompare(b.name))
 }
 
+/** Items holding a room during the window (cleanup included), by room. */
+function roomUse(ctx: Ctx, w: Window) {
+  const { items } = near(ctx, w.start)
+  const roomOf = new Map(ctx.pack.beds.map((b) => [b.id, b.room_id]))
+  const busy = new Set<string>()
+  const joined = new Set<string>() // rooms with a couples booking in them
+  for (const it of items) {
+    if (!overlaps(Date.parse(it.blocked_from), Date.parse(it.blocked_until), w.blockedFrom, w.blockedUntil)) continue
+    const room = roomOf.get(it.bed_id)
+    if (!room) continue
+    busy.add(room)
+    if (it.couples) joined.add(room)
+  }
+  return { busy, joined }
+}
+
+/** Single-guest order: plain single rooms, then a linked room whose partner is in use, then
+ *  a linked room whose partner is free, couples rooms last (as the server does). */
+function singleOrder(ctx: Ctx, beds: PackBed[], w: Window): PackBed[] {
+  const { busy } = roomUse(ctx, w)
+  const rank = (b: PackBed) => (b.room_type === 'couples' ? 3 : !b.linked_room_id ? 0 : busy.has(b.linked_room_id) ? 1 : 2)
+  return [...beds].sort((a, b) => rank(a) - rank(b))
+}
+
 function freeBeds(ctx: Ctx, service: Service, w: Window, roomType?: string): PackBed[] {
   const { items, blocks } = near(ctx, w.start)
+  const { joined } = roomUse(ctx, w)
   return ctx.pack.beds
     .filter(
       (b) =>
         b.bed_type_id === service.bed_type_id &&
         (!roomType || b.room_type === roomType) &&
+        // Two linked rooms joined for a couples booking are one room until it ends.
+        !(b.linked_room_id && (joined.has(b.room_id) || joined.has(b.linked_room_id))) &&
         !items.some((it) => it.bed_id === b.id && overlaps(Date.parse(it.blocked_from), Date.parse(it.blocked_until), w.blockedFrom, w.blockedUntil)) &&
         !blocks.some((bl) => bl.bed_id === b.id && overlaps(Date.parse(bl.starts_at), Date.parse(bl.ends_at), w.blockedFrom, w.blockedUntil)),
     )
@@ -139,8 +166,8 @@ function findPairs(ctx: Ctx, variantId: string, start: number, wish: GuestWish):
   const { service, variant } = lookup(ctx, variantId)
   const w = windowFor(service, variant.duration_min, start)
   const therapists = freeTherapists(ctx, service, w, wish.therapist_id, wish.preferred_gender)
-  // Single-guest services keep couples rooms free when a single room will do.
-  const beds = [...freeBeds(ctx, service, w)].sort((a, b) => Number(a.room_type === 'couples') - Number(b.room_type === 'couples'))
+  // Single-guest services keep couples space free when a single room will do.
+  const beds = singleOrder(ctx, freeBeds(ctx, service, w), w)
   return therapists.flatMap((t) => beds.map((b) => pair(t, b)))
 }
 
@@ -149,7 +176,7 @@ function findCouples(ctx: Ctx, variantId: string, start: number, wishes: GuestWi
   const w = windowFor(service, variant.duration_min, start)
   const byRoom = new Map<string, PackBed[]>()
   for (const b of freeBeds(ctx, service, w, 'couples')) byRoom.set(b.room_id, [...(byRoom.get(b.room_id) ?? []), b])
-  const room = [...byRoom.values()].find((beds) => beds.length >= 2)
+  const room = [...byRoom.values()].find((beds) => beds.length >= 2) ?? linkedPairsFree(ctx, service, w)[0]
   if (!room) throw new NotAvailable('No couples room with two free beds at that time')
   const first = freeTherapists(ctx, service, w, wishes[0].therapist_id, wishes[0].preferred_gender)
   const second = freeTherapists(ctx, service, w, wishes[1].therapist_id, wishes[1].preferred_gender)
@@ -157,11 +184,29 @@ function findCouples(ctx: Ctx, variantId: string, start: number, wishes: GuestWi
   throw new NotAvailable('Not enough free therapists for a couples booking')
 }
 
+/** Linked room pairs that can be joined into a couples room: nothing booked in either room
+ *  and a free bed of the right type in each. */
+function linkedPairsFree(ctx: Ctx, service: Service, w: Window): PackBed[][] {
+  const free = new Map<string, PackBed>()
+  for (const b of freeBeds(ctx, service, w)) if (!free.has(b.room_id)) free.set(b.room_id, b)
+  const { busy } = roomUse(ctx, w)
+  const seen = new Set<string>()
+  const out: PackBed[][] = []
+  for (const [room, bed] of [...free.entries()].sort((a, b) => a[1].room_name.localeCompare(b[1].room_name))) {
+    const partner = bed.linked_room_id
+    if (!partner || seen.has(room) || !free.has(partner)) continue
+    seen.add(room).add(partner)
+    if (busy.has(room) || busy.has(partner)) continue
+    out.push([bed, free.get(partner)!])
+  }
+  return out
+}
+
 function findGroup(ctx: Ctx, variantId: string, start: number, wishes: GuestWish[]): PairRef[] {
   const { service, variant } = lookup(ctx, variantId)
   const w = windowFor(service, variant.duration_min, start)
   const therapists = freeTherapists(ctx, service, w)
-  const beds = [...freeBeds(ctx, service, w)].sort((a, b) => Number(a.room_type === 'couples') - Number(b.room_type === 'couples'))
+  const beds = singleOrder(ctx, freeBeds(ctx, service, w), w)
   const n = wishes.length
   if (beds.length < n) throw new NotAvailable(`Only ${beds.length} free bed(s) at that time for ${n} guests`)
   const order = [...wishes.keys()].sort(

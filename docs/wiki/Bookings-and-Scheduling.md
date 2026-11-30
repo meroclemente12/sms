@@ -38,14 +38,23 @@ Ordering ("best first"):
 
 - Therapists: least busy that day first (count of active items), then by name, so work
   spreads evenly.
-- Beds: single-guest services prefer non-couples rooms, keeping couples rooms free.
+- Beds: single-guest services prefer plain single rooms, then linked rooms (one whose
+  partner is already in use first), and couples rooms last, keeping couples space free.
+- **Linked rooms** (`rooms.linked_room_id`, set in Setup under "Can join with"): two
+  single rooms that can be joined into one couples room. At any time the pair is two
+  singles or one couples room, never both: a couples booking across the pair holds every
+  bed in both rooms (cleanup included), and anything booked in either room keeps the pair
+  from being joined. Couples searches use a real couples room first, then a free linked
+  pair. `check_linked_rooms` re-checks after every insert or move under a per-pair
+  advisory lock, so two desks racing for the pair get `SlotTaken` (409). The offline
+  scheduler applies the same rules, and offline clashes explain a joined pair.
 
 Main functions:
 
 | Function | Use |
 | --- | --- |
 | `find_pairs` | Valid (therapist, bed) pairs for one guest at one start time |
-| `find_couples` | Two therapists + two beds in the same couples room |
+| `find_couples` | Two therapists + two beds in one couples room, or in a free linked room pair |
 | `find_group` | One pair per guest for a group, all starting together |
 | `pick_pairs` | Best pair per guest honouring wishes; `prefer` keeps a moved booking on its current therapist/bed when still free |
 | `find_slots` | Start times from `after` (rounded up to `SLOT_STEP_MIN`, 15 min) whose service ends by closing, each with its pairs, earliest first |

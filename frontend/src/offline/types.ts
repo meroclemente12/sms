@@ -20,6 +20,8 @@ export interface PackBed {
   room_name: string
   room_type: RoomType
   bed_type_id: string
+  /** The room this one can be joined with into a couples room. */
+  linked_room_id?: string | null
 }
 
 export interface PackCode {

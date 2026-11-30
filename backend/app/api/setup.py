@@ -220,6 +220,11 @@ class RoomIn(BaseModel):
     name: str = Field(min_length=1, max_length=100)
     room_type: RoomType = RoomType.single
     active: bool = True
+    linked_room_id: uuid.UUID | None = Field(
+        default=None,
+        description="Another single room of the branch that this one can be joined with "
+        "into a couples room. Linking is two-way; null unlinks.",
+    )
 
 
 class RoomOut(Out):
@@ -228,6 +233,7 @@ class RoomOut(Out):
     name: str
     room_type: str
     active: bool
+    linked_room_id: uuid.UUID | None
     beds: list[BedOut]
 
 
@@ -249,11 +255,45 @@ def create_room(ctx: ManagerSession, branch_id: uuid.UUID, body: RoomIn) -> Room
     ensure_branch(session, staff, branch_id)
     _get(session, Branch, branch_id, "Branch")
     room = Room(tenant_id=staff.tenant_id, branch_id=branch_id)
-    _apply(room, body)
+    _apply(room, body, exclude={"linked_room_id"})
     session.add(room)
     _flush(session)
+    _link(session, room, body.linked_room_id)
     session.refresh(room)
     return room
+
+
+NO_COUPLES_LINK = "A couples room is already a couples room; link two single rooms"
+
+
+def _link(session: Session, room: Room, partner_id: uuid.UUID | None) -> None:
+    """Pair ``room`` with ``partner_id`` (both ways), or unpair it when None.
+
+    Bookings already made stay as they are; the rule applies to new bookings and moves.
+    """
+    if partner_id == room.linked_room_id:
+        return
+    partner = None
+    if partner_id is not None:
+        partner = session.get(Room, partner_id)
+        if partner is None or partner.branch_id != room.branch_id:
+            raise HTTPException(422, "Link a room of the same branch")
+        if partner.id == room.id:
+            raise HTTPException(422, "A room cannot be linked to itself")
+        if RoomType.couples in (room.room_type, partner.room_type):
+            raise HTTPException(422, NO_COUPLES_LINK)
+    # Undo old links first (each room has at most one partner).
+    for r in (room, partner):
+        if r is not None and r.linked_room_id is not None:
+            old = session.get(Room, r.linked_room_id)
+            if old is not None:
+                old.linked_room_id = None
+            r.linked_room_id = None
+    _flush(session)
+    if partner is not None:
+        room.linked_room_id = partner.id
+        partner.linked_room_id = room.id
+        _flush(session)
 
 
 def _room_for_write(session: Session, staff: Staff, room_id: uuid.UUID) -> Room:
@@ -266,8 +306,13 @@ def _room_for_write(session: Session, staff: Staff, room_id: uuid.UUID) -> Room:
 def update_room(ctx: ManagerSession, room_id: uuid.UUID, body: RoomIn) -> Room:
     session, staff = ctx
     room = _room_for_write(session, staff, room_id)
-    _apply(room, body)
+    _apply(room, body, exclude={"linked_room_id"})
+    if room.room_type == RoomType.couples and body.linked_room_id is not None:
+        raise HTTPException(422, NO_COUPLES_LINK)
+    if room.room_type == RoomType.couples:
+        _link(session, room, None)
     _flush(session)
+    _link(session, room, body.linked_room_id)
     return room
 
 

@@ -182,6 +182,8 @@ export interface Room {
   name: string
   room_type: RoomType
   active: boolean
+  /** The single room this one can be joined with into a couples room (both point at each other). */
+  linked_room_id: string | null
   beds: Bed[]
 }
 
@@ -421,6 +423,8 @@ export interface BoardBed {
   room_id: string
   room_name: string
   room_type: RoomType
+  /** The room this one can be joined with into a couples room. */
+  linked_room_id?: string | null
 }
 
 export interface BoardBlock extends Span {

@@ -208,22 +208,28 @@ function BedTypesCard({ bedTypes, reload }: { bedTypes: BedType[]; reload: () =>
 function RoomEditor({
   branchId,
   room,
+  rooms,
   bedTypes,
   onDone,
 }: {
   branchId: string
   room?: Room
+  rooms: Room[]
   bedTypes: BedType[]
   onDone: () => void
 }) {
   const [name, setName] = useState(room?.name ?? '')
   const [roomType, setRoomType] = useState<RoomType>(room?.room_type ?? 'single')
   const [active, setActive] = useState(room?.active ?? true)
+  const [linkedId, setLinkedId] = useState(room?.linked_room_id ?? '')
   const { busy, error, run } = useAction()
+  // Two single rooms can be linked: booked as two singles, or joined into one couples room.
+  const partners = rooms.filter((r) => r.id !== room?.id && r.room_type !== 'couples' && (!r.linked_room_id || r.linked_room_id === room?.id))
+  const canLink = roomType !== 'couples'
 
   async function submit(e: FormEvent) {
     e.preventDefault()
-    const json = { name, room_type: roomType, active }
+    const json = { name, room_type: roomType, active, linked_room_id: canLink && linkedId ? linkedId : null }
     const ok = await run(async () => {
       if (room) {
         await api(`/rooms/${room.id}`, { method: 'PUT', json })
@@ -256,6 +262,18 @@ function RoomEditor({
           ))}
         </select>
       </Field>
+      {canLink && (
+        <Field label="Can join with" hint="Book as two single rooms, or join both into one couples room">
+          <select value={linkedId} onChange={(e) => setLinkedId(e.target.value)}>
+            <option value="">No other room</option>
+            {partners.map((r) => (
+              <option key={r.id} value={r.id}>
+                {r.name}
+              </option>
+            ))}
+          </select>
+        </Field>
+      )}
       <label className="check">
         <input type="checkbox" checked={active} onChange={(e) => setActive(e.target.checked)} /> Active
       </label>
@@ -359,17 +377,22 @@ function RoomsCard({ bedTypes }: { bedTypes: BedType[] }) {
       <ReadOnlyNote show={!canManage} />
       {canManage && bedTypes.length === 0 && <p className="note">Add a bed type first, then rooms.</p>}
       <ErrorNote message={error} />
-      {editing === 'new' && <RoomEditor branchId={branchId} bedTypes={bedTypes} onDone={done} />}
+      {editing === 'new' && <RoomEditor branchId={branchId} rooms={rooms ?? []} bedTypes={bedTypes} onDone={done} />}
       {rooms && rooms.length === 0 && editing !== 'new' && <Empty>No rooms yet.</Empty>}
       <div className="room-grid">
         {rooms?.map((room) => (
           <div key={room.id} className="room">
             {editing === room.id ? (
-              <RoomEditor branchId={branchId} room={room} bedTypes={bedTypes} onDone={done} />
+              <RoomEditor branchId={branchId} room={room} rooms={rooms ?? []} bedTypes={bedTypes} onDone={done} />
             ) : (
               <div className="room-head">
                 <strong>{room.name}</strong>
                 <span className="muted">{ROOM_TYPES.find((t) => t.value === room.room_type)?.label}</span>
+                {room.linked_room_id && (
+                  <span className="tag" title="Booked as two single rooms, or joined into one couples room">
+                    joins {rooms?.find((r) => r.id === room.linked_room_id)?.name ?? 'another room'} for couples
+                  </span>
+                )}
                 <StatusPill active={room.active} />
                 {canManage && <button onClick={() => setEditing(room.id)}>Edit</button>}
               </div>

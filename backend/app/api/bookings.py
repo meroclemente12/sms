@@ -560,6 +560,9 @@ class BoardBed(BaseModel):
     room_id: uuid.UUID
     room_name: str
     room_type: str
+    linked_room_id: uuid.UUID | None = Field(
+        default=None, description="The room this one can be joined with into a couples room"
+    )
 
 
 class BoardBlock(BaseModel):
@@ -643,7 +646,14 @@ def board(
         )
     ]
     beds = [
-        BoardBed(id=b.id, label=b.label, room_id=r.id, room_name=r.name, room_type=r.room_type)
+        BoardBed(
+            id=b.id,
+            label=b.label,
+            room_id=r.id,
+            room_name=r.name,
+            room_type=r.room_type,
+            linked_room_id=r.linked_room_id,
+        )
         for b, r in db.execute(
             select(Bed, Room)
             .join(Room, Room.id == Bed.room_id)
