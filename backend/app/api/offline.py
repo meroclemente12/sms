@@ -227,7 +227,14 @@ def offline_pack(ctx: DeskSession, branch_id: uuid.UUID, days: int = 7) -> Offli
     clients = list(
         db.scalars(
             select(Client)
-            .where(or_(Client.id.in_(recent), Client.created_at >= since))
+            .where(
+                or_(
+                    Client.id.in_(recent),
+                    Client.created_at >= since,
+                    # Members, so the desk still charges them member prices offline.
+                    Client.membership_no.is_not(None),
+                )
+            )
             .order_by(Client.updated_at.desc())
             .limit(MAX_CLIENTS)
         )

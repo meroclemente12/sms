@@ -34,6 +34,7 @@ from app.models import (
     FundCategory,
     FundDirection,
     FundTransaction,
+    MembershipSale,
     Payment,
     PaymentKind,
     PaymentMethod,
@@ -377,6 +378,8 @@ class Entry:
     booking_id: uuid.UUID | None = None
     client_name: str | None = None
     payment_status: str | None = None
+    # A membership sale's payment (not a booking's).
+    membership: bool = False
     voided_at: datetime | None = None
     void_reason: str | None = None
     extra: dict = field(default_factory=dict)
@@ -447,8 +450,9 @@ def entries(
         pq = (
             select(Payment, PaymentMethod.account_id, Client.name)
             .join(PaymentMethod, PaymentMethod.id == Payment.method_id)
-            .join(Booking, Booking.id == Payment.booking_id)
-            .join(Client, Client.id == Booking.client_id)
+            .outerjoin(Booking, Booking.id == Payment.booking_id)
+            .outerjoin(MembershipSale, MembershipSale.id == Payment.membership_sale_id)
+            .join(Client, Client.id == func.coalesce(Booking.client_id, MembershipSale.client_id))
             .where(PaymentMethod.account_id.in_(ids))
         )
         if branch_id:
@@ -481,6 +485,7 @@ def entries(
                         booking_id=p.booking_id,
                         client_name=client_name,
                         payment_status=p.status,
+                        membership=p.membership_sale_id is not None,
                     )
                 )
     out.sort(key=lambda e: (e.business_date, e.at, str(e.id)))

@@ -8,7 +8,7 @@ import { clockIn, dayLabel, pesoExact } from '../time'
 import { FilesButton } from '../attachments/Attachments'
 
 function what(e: FundEntry): string {
-  if (e.kind === 'payment') return `Sale · ${e.client_name ?? 'Guest'}`
+  if (e.kind === 'payment') return `${e.membership ? 'Membership' : 'Sale'} · ${e.client_name ?? 'Guest'}`
   if (e.kind === 'transfer')
     return e.direction === 'out' ? `Transfer to ${e.other_account_name ?? '?'}` : `Transfer from ${e.other_account_name ?? '?'}`
   return e.category_name ?? 'Other'

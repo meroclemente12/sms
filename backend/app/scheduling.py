@@ -38,6 +38,7 @@ from app.models import (
     BookingStatus,
     Branch,
     BranchServicePrice,
+    Client,
     Room,
     RoomType,
     Service,
@@ -88,8 +89,11 @@ def _overlaps(col_from, col_until, start: datetime, end: datetime):
     return and_(col_from < end, col_until > start)
 
 
-def branch_price(session: Session, branch_id: uuid.UUID, variant: ServiceVariant) -> Decimal:
-    """Price at this branch: the branch override if set, otherwise the default."""
+def branch_prices(
+    session: Session, branch_id: uuid.UUID, variant: ServiceVariant
+) -> tuple[Decimal, Decimal | None]:
+    """(price, member price) at this branch: the branch's own if set, otherwise the
+    option's. The member price is None when members pay the normal price."""
     override = session.scalar(
         select(BranchServicePrice).where(
             BranchServicePrice.branch_id == branch_id,
@@ -98,9 +102,18 @@ def branch_price(session: Session, branch_id: uuid.UUID, variant: ServiceVariant
     )
     if override is not None and not override.offered:
         raise NotAvailable("This service is not offered at this branch")
+    price = variant.default_price
+    member = variant.member_price
     if override is not None and override.price is not None:
-        return override.price
-    return variant.default_price
+        price = override.price
+    if override is not None and override.member_price is not None:
+        member = override.member_price
+    return price, member
+
+
+def branch_price(session: Session, branch_id: uuid.UUID, variant: ServiceVariant) -> Decimal:
+    """Price at this branch: the branch override if set, otherwise the default."""
+    return branch_prices(session, branch_id, variant)[0]
 
 
 def _on_duty(session: Session, branch_id: uuid.UUID, w: Window):
@@ -532,6 +545,57 @@ def guest_prices(service: Service, total: Decimal, guests: int) -> list[Decimal]
     return split_price(total, guests)
 
 
+def member_flags(
+    session: Session,
+    service: Service,
+    client_id: uuid.UUID,
+    guest_client_ids: list[uuid.UUID | None],
+    day,
+) -> list[bool]:
+    """Which guests get the member price.
+
+    A couples price is for the pair, so it is the member price when the client who
+    booked is a member. Otherwise each guest is priced on their own: a guest named as a
+    client gets it if that client is a member; the first unnamed guest is the client who
+    booked; other unnamed guests pay the normal price."""
+
+    def member(cid: uuid.UUID | None) -> bool:
+        c = session.get(Client, cid) if cid else None
+        return bool(c and c.is_member_on(day))
+
+    if service.guest_count == 2:
+        return [member(client_id)] * len(guest_client_ids)
+    out: list[bool] = []
+    booker_seen = client_id in guest_client_ids
+    for g in guest_client_ids:
+        if g is None and not booker_seen:
+            booker_seen = True
+            g = client_id
+        out.append(member(g))
+    return out
+
+
+def guest_charges(
+    session: Session,
+    branch_id: uuid.UUID,
+    variant: ServiceVariant,
+    client_id: uuid.UUID,
+    guest_client_ids: list[uuid.UUID | None],
+    starts_at: datetime,
+) -> list[tuple[Decimal, bool]]:
+    """(price, at member price) for each guest of a booking starting at ``starts_at``."""
+    service = variant.service
+    price, member_price = branch_prices(session, branch_id, variant)
+    day = business_date(session.get(Branch, branch_id), starts_at)
+    flags = member_flags(session, service, client_id, guest_client_ids, day)
+    if member_price is None:
+        flags = [False] * len(flags)
+    if service.guest_count == 2:
+        total = member_price if flags and flags[0] else price
+        return list(zip(guest_prices(service, total, len(flags)), flags, strict=True))
+    return [(member_price if f else price, f) for f in flags]
+
+
 def check_guest_count(service: Service, guests: int) -> None:
     if service.guest_count == 1:
         if not 1 <= guests <= MAX_GROUP:
@@ -585,7 +649,9 @@ def create_booking(
     service = variant.service
     check_guest_count(service, len(guests))
     w = window_for(variant, service, starts_at)
-    price = branch_price(session, branch_id, variant)
+    charges = guest_charges(
+        session, branch_id, variant, client_id, [g.guest_client_id for g in guests], w.starts_at
+    )
 
     booking = Booking(
         id=booking_id or uuid.uuid4(),
@@ -598,7 +664,7 @@ def create_booking(
         created_by=user_id,
         attributes=attributes or {},
     )
-    for g, item_price in zip(guests, guest_prices(service, price, len(guests)), strict=True):
+    for g, (item_price, at_member) in zip(guests, charges, strict=True):
         booking.items.append(
             BookingItem(
                 tenant_id=tenant_id,
@@ -612,6 +678,7 @@ def create_booking(
                 blocked_from=w.blocked_from,
                 blocked_until=w.blocked_until,
                 price=item_price,
+                at_member_price=at_member,
                 status=status,
                 therapist_requested=g.therapist_requested,
                 preferred_gender=g.preferred_gender,
@@ -805,11 +872,16 @@ def reschedule(
         "beds": [str(i.bed_id) for i in items],
     }
     w = window_for(variant, variant.service, starts_at)
-    prices = (
-        [i.price for i in items]
+    charges = (
+        [(i.price, i.at_member_price) for i in items]
         if variant.id == old_variant.id
-        else guest_prices(
-            variant.service, branch_price(session, booking.branch_id, variant), len(items)
+        else guest_charges(
+            session,
+            booking.branch_id,
+            variant,
+            booking.client_id,
+            [i.guest_client_id for i in items],
+            w.starts_at,
         )
     )
     try:
@@ -817,8 +889,8 @@ def reschedule(
             pairs = pick_pairs(
                 session, booking.branch_id, variant.id, starts_at, wishes, prefer=current
             )
-            for item, pair, status, wish, price in zip(
-                items, pairs, handle["statuses"], wishes, prices, strict=True
+            for item, pair, status, wish, (price, at_member) in zip(
+                items, pairs, handle["statuses"], wishes, charges, strict=True
             ):
                 item.therapist_id = pair.therapist_id
                 item.bed_id = pair.bed_id
@@ -826,6 +898,7 @@ def reschedule(
                 item.starts_at, item.ends_at = w.starts_at, w.ends_at
                 item.blocked_from, item.blocked_until = w.blocked_from, w.blocked_until
                 item.price = price
+                item.at_member_price = at_member
                 item.status = status
                 if wish.gender:
                     item.preferred_gender = wish.gender
@@ -925,3 +998,41 @@ def resolve_conflict(
     for item in items:
         session.refresh(item, ["bed"])
     return booking
+
+
+REPRICEABLE: tuple[str, ...] = (
+    BookingStatus.booked,
+    BookingStatus.confirmed,
+    BookingStatus.checked_in,
+    BookingStatus.in_service,
+    BookingStatus.conflict,
+)
+
+
+def reprice_for_client(session: Session, booking: Booking) -> bool:
+    """After the booking's client changed: switch between member and normal prices.
+
+    Only a booking not yet checked out is repriced. Returns True if a price changed."""
+    if booking.status not in REPRICEABLE:
+        return False
+    items = list(booking.items)
+    variant = session.get(ServiceVariant, items[0].service_variant_id)
+    try:
+        charges = guest_charges(
+            session,
+            booking.branch_id,
+            variant,
+            booking.client_id,
+            [i.guest_client_id for i in items],
+            items[0].starts_at,
+        )
+    except NotAvailable:
+        return False
+    changed = False
+    for item, (price, at_member) in zip(items, charges, strict=True):
+        if (item.price, item.at_member_price) != (price, at_member):
+            item.price, item.at_member_price = price, at_member
+            changed = True
+    if changed:
+        session.flush()
+    return changed

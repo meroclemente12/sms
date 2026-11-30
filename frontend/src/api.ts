@@ -193,6 +193,8 @@ export interface Variant {
   label: string
   duration_min: number
   default_price: string
+  /** What members pay. Null = members pay the normal price. */
+  member_price: string | null
   /** Paid to the therapist for each guest served with this option. */
   commission: string
   active: boolean
@@ -222,7 +224,15 @@ export interface Price {
   variant_label: string
   default_price: string
   branch_price: string | null
+  /** The option's member price, and this branch's own (null = use the option's). */
+  default_member_price: string | null
+  branch_member_price: string | null
   offered: boolean
+}
+
+/** Price and member price at a branch (member price null = members pay the normal price). */
+export function priceAt(p: Price): { price: string; member: string | null } {
+  return { price: p.branch_price ?? p.default_price, member: p.branch_member_price ?? p.default_member_price }
 }
 
 export type Gender = 'female' | 'male' | 'other'
@@ -309,6 +319,40 @@ export interface Client {
   gender: Gender | null
   notes: string | null
   allergies: string | null
+  /** Enrolled in the membership program: the number on their card. */
+  membership_no?: string | null
+  /** Last day the membership is good for (null = no end date). */
+  member_until?: string | null
+}
+
+/** A member on ``day`` (YYYY-MM-DD): has a number and the membership has not ended. */
+export function isMember(c: Pick<Client, 'membership_no' | 'member_until'> | null | undefined, day: string): boolean {
+  return !!c?.membership_no && (!c.member_until || c.member_until >= day)
+}
+
+export interface MembershipSettings {
+  branch_id: string
+  /** Null = memberships are not sold at this branch. */
+  fee: string | null
+  months: number
+  next_number: string
+}
+
+export interface MembershipSale {
+  id: string
+  branch_id: string
+  branch_name: string
+  client_id: string
+  membership_no: string
+  fee: string
+  renewal: boolean
+  starts_on: string
+  member_until: string
+  business_date: string
+  sold_by_name: string | null
+  sold_at: string
+  notes: string | null
+  payments: Payment[]
 }
 
 export interface Visit {
@@ -356,6 +400,8 @@ export interface BookingItem {
   ends_at: string
   blocked_until: string
   price: string
+  /** Charged the member price. */
+  at_member_price?: boolean
   therapist_requested: boolean
   preferred_gender: PreferredGender | null
 }
@@ -378,7 +424,7 @@ export interface Booking {
   id: string
   branch_id: string
   status: BookingStatus
-  client: Pick<Client, 'id' | 'name' | 'mobile' | 'notes' | 'allergies'>
+  client: Pick<Client, 'id' | 'name' | 'mobile' | 'notes' | 'allergies' | 'membership_no' | 'member_until'>
   channel_id: string
   channel_name: string
   service_id: string
@@ -542,7 +588,9 @@ export const PAYMENT_STATUS_LABEL: Record<PaymentStatus, string> = {
 
 export interface Payment {
   id: string
-  booking_id: string
+  /** Null for a membership sale's payment. */
+  booking_id: string | null
+  membership_sale_id?: string | null
   method_id: string
   method_name: string
   kind: PaymentKind
@@ -749,6 +797,8 @@ export interface FundEntry {
   booking_id: string | null
   client_name: string | null
   payment_status: PaymentStatus | null
+  /** A membership sale's payment (not a booking's). */
+  membership?: boolean
   voided: boolean
   void_reason: string | null
   can_void: boolean

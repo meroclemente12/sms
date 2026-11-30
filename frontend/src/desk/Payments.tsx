@@ -1,8 +1,10 @@
 import { useState } from 'react'
+import { missingRef, toJson, useMethods } from './paymentLines'
+import type { Line } from './paymentLines'
 import { api, PAYMENT_STATUS_LABEL } from '../api'
 import type { Booking, Payment, PaymentLineIn, PaymentMethod, PaymentStatus } from '../api'
 import { ErrorNote, Field } from '../components/ui'
-import { useAction, useLoad } from '../components/hooks'
+import { useAction } from '../components/hooks'
 import { clockIn, dayOf, dayLabel, peso } from '../time'
 import { setDiscount } from '../offline/desk'
 import { newId } from '../offline/outbox'
@@ -12,17 +14,10 @@ export function PaymentBadge({ status }: { status: PaymentStatus }) {
   return <span className={`badge pay-${status}`}>{PAYMENT_STATUS_LABEL[status]}</span>
 }
 
-// `auto`: the amount is still the rest of the bill, filled in for the desk.
-type Line = { method_id: string; amount: string; reference: string; auto?: boolean; photos?: File[] }
-
 /** Photos picked at check-out, by the id given to their payment. */
 export type CheckoutPhotos = { paymentId: string; files: File[] }[]
 
-function useMethods(branchId: string) {
-  return useLoad(() => api<PaymentMethod[]>(`/branches/${branchId}/payment-methods`), [branchId])
-}
-
-function LineFields({
+export function LineFields({
   line,
   methods,
   onChange,
@@ -71,15 +66,6 @@ function LineFields({
       )}
     </div>
   )
-}
-
-function missingRef(line: Line, methods: PaymentMethod[]): boolean {
-  const m = methods.find((x) => x.id === line.method_id)
-  return !!m && m.kind === 'cashless' && m.needs_reference && !line.reference.trim()
-}
-
-function toJson(lines: Line[]): PaymentLineIn[] {
-  return lines.map((l) => ({ method_id: l.method_id, amount: l.amount, reference: l.reference.trim() || null }))
 }
 
 /** Check-out: one line per way the guest paid (cash plus GCash, for example). */
@@ -232,18 +218,22 @@ function DiscountBox({ booking, onBooking }: { booking: Booking; onBooking: (b: 
 }
 
 /** Add a payment after check-out, or fix one the accountant flagged. */
-function PaymentForm({
+export function PaymentForm({
   booking,
+  branchId,
   payment,
   onBack,
   onSaved,
 }: {
-  booking: Booking
+  /** Adding a payment to this booking (or correcting one of its payments). */
+  booking?: Booking
+  /** The branch, when correcting a payment that is not a booking's (a membership sale). */
+  branchId?: string
   payment?: Payment
   onBack: () => void
   onSaved: () => void
 }) {
-  const { data } = useMethods(booking.branch_id)
+  const { data } = useMethods(booking?.branch_id ?? branchId ?? '')
   const methods = (data ?? []).filter((m) => m.active || m.id === payment?.method_id)
   const [line, setLine] = useState<Line | null>(
     payment ? { method_id: payment.method_id, amount: String(Number(payment.amount)), reference: payment.reference ?? '' } : null,
@@ -265,7 +255,7 @@ function PaymentForm({
             void run(async () => {
               const json = toJson([current])[0]
               if (payment) await api(`/payments/${payment.id}`, { method: 'PUT', json })
-              else await api(`/bookings/${booking.id}/payments`, { method: 'POST', json })
+              else if (booking) await api(`/bookings/${booking.id}/payments`, { method: 'POST', json })
               onSaved()
             })
           }

@@ -2,10 +2,10 @@
 
     uv run python -m app.cli import-menu --spa banahaw --branch "The Rise"
 
-Each menu item becomes a service. Items with a member and a non-member price get two
-options ("Member · 75 min" and "Non-member · 75 min") so the front desk picks the right
-price at booking; items with one price get a single option. Packages are services in a
-"... package" category with their own length and price.
+Each menu item becomes a service with one option ("75 min"). Items with a member and a
+non-member price get the member price as the option's member price, which bookings for
+members use by themselves. Packages are services in a "... package" category with their
+own length and price.
 
 Prices are set as this branch's prices. A service the loader creates is hidden at the
 spa's other branches (Setup > Services can offer it there). Running it again updates
@@ -113,14 +113,10 @@ THE_RISE = [
 MENUS = {"the-rise": THE_RISE}
 
 
-def _options(item: MenuItem) -> list[tuple[str, Decimal]]:
-    length = f"{item.minutes} min"
-    if item.member is None:
-        return [(length, Decimal(item.price))]
-    return [
-        (f"Member · {length}", Decimal(item.member)),
-        (f"Non-member · {length}", Decimal(item.price)),
-    ]
+def _options(item: MenuItem) -> list[tuple[str, Decimal, Decimal | None]]:
+    """(label, price, member price) of each option."""
+    member = Decimal(item.member) if item.member is not None else None
+    return [(f"{item.minutes} min", Decimal(item.price), member)]
 
 
 @dataclass
@@ -194,7 +190,7 @@ def import_menu(
                 select(ServiceVariant).where(ServiceVariant.service_id == svc.id)
             )
         }
-        for label, price in _options(item):
+        for label, price, member_price in _options(item):
             variant = existing.get(label)
             if variant is None:
                 variant = ServiceVariant(
@@ -203,6 +199,7 @@ def import_menu(
                     label=label,
                     duration_min=item.minutes,
                     default_price=price,
+                    member_price=member_price,
                     commission=default_commission(item.minutes),
                 )
                 session.add(variant)
@@ -212,6 +209,7 @@ def import_menu(
                 variant.active = True
                 if is_new:
                     variant.default_price = price
+                    variant.member_price = member_price
             if variant.commission == 0 and item.name not in result.no_commission:
                 result.no_commission.append(item.name)
 
@@ -227,6 +225,7 @@ def import_menu(
                 )
                 session.add(row)
             row.price = price
+            row.member_price = member_price
             row.offered = True
 
             if is_new:

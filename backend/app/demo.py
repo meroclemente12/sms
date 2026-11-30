@@ -82,7 +82,13 @@ def seed_demo(password: str = DEMO_PASSWORD) -> bool:
         tid = tenant.id
         set_tenant(session, tid)
 
-        main = Branch(tenant_id=tid, name="Main", address="Lucena City, Quezon", timezone=TZ)
+        main = Branch(
+            tenant_id=tid,
+            name="Main",
+            address="Lucena City, Quezon",
+            timezone=TZ,
+            membership_fee=Decimal(1000),
+        )
         session.add(main)
         session.flush()
         add_default_accounts(session, main, datetime.now(tz).date())
@@ -138,6 +144,8 @@ def seed_demo(password: str = DEMO_PASSWORD) -> bool:
                         label=label,
                         duration_min=minutes,
                         default_price=Decimal(price),
+                        # Members pay ₱100 less for a massage.
+                        member_price=Decimal(price - 100) if category == "Massage" else None,
                         commission=default_commission(minutes),
                     )
                 )
@@ -184,7 +192,13 @@ def seed_demo(password: str = DEMO_PASSWORD) -> bool:
 
         session.add_all(
             [
-                Client(tenant_id=tid, name="Liza Santos", mobile="+639171234567"),
+                Client(
+                    tenant_id=tid,
+                    name="Liza Santos",
+                    mobile="+639171234567",
+                    membership_no="00001",
+                    member_until=datetime.now(tz).date() + timedelta(days=300),
+                ),
                 Client(tenant_id=tid, name="Paolo Reyes", mobile="+639181234567"),
             ]
         )
