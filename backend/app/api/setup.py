@@ -11,7 +11,7 @@ Who can change what:
 from __future__ import annotations
 
 import uuid
-from datetime import date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -29,6 +29,8 @@ from app.models import (
     Bed,
     BedType,
     BookingChannel,
+    BookingItem,
+    BookingStatus,
     Branch,
     BranchServicePrice,
     Room,
@@ -237,20 +239,30 @@ class RoomOut(Out):
     beds: list[BedOut]
 
 
+def _room_out(room: Room) -> RoomOut:
+    """The room with its beds in label order; removed beds are left out."""
+    beds = sorted((b for b in room.beds if b.removed_at is None), key=lambda b: b.label)
+    return RoomOut(
+        id=room.id,
+        branch_id=room.branch_id,
+        name=room.name,
+        room_type=room.room_type,
+        active=room.active,
+        linked_room_id=room.linked_room_id,
+        beds=[BedOut.model_validate(b) for b in beds],
+    )
+
+
 @router.get("/branches/{branch_id}/rooms", response_model=list[RoomOut])
-def list_rooms(ctx: StaffSession, branch_id: uuid.UUID) -> list[Room]:
+def list_rooms(ctx: StaffSession, branch_id: uuid.UUID) -> list[RoomOut]:
     session, staff = ctx
     ensure_branch(session, staff, branch_id)
-    rooms = list(
-        session.scalars(select(Room).where(Room.branch_id == branch_id).order_by(Room.name))
-    )
-    for r in rooms:
-        r.beds.sort(key=lambda b: b.label)
-    return rooms
+    rooms = session.scalars(select(Room).where(Room.branch_id == branch_id).order_by(Room.name))
+    return [_room_out(r) for r in rooms]
 
 
 @router.post("/branches/{branch_id}/rooms", response_model=RoomOut, status_code=201)
-def create_room(ctx: ManagerSession, branch_id: uuid.UUID, body: RoomIn) -> Room:
+def create_room(ctx: ManagerSession, branch_id: uuid.UUID, body: RoomIn) -> RoomOut:
     session, staff = ctx
     ensure_branch(session, staff, branch_id)
     _get(session, Branch, branch_id, "Branch")
@@ -260,7 +272,7 @@ def create_room(ctx: ManagerSession, branch_id: uuid.UUID, body: RoomIn) -> Room
     _flush(session)
     _link(session, room, body.linked_room_id)
     session.refresh(room)
-    return room
+    return _room_out(room)
 
 
 NO_COUPLES_LINK = "A couples room is already a couples room; link two single rooms"
@@ -303,7 +315,7 @@ def _room_for_write(session: Session, staff: Staff, room_id: uuid.UUID) -> Room:
 
 
 @router.put("/rooms/{room_id}", response_model=RoomOut)
-def update_room(ctx: ManagerSession, room_id: uuid.UUID, body: RoomIn) -> Room:
+def update_room(ctx: ManagerSession, room_id: uuid.UUID, body: RoomIn) -> RoomOut:
     session, staff = ctx
     room = _room_for_write(session, staff, room_id)
     _apply(room, body, exclude={"linked_room_id"})
@@ -313,7 +325,7 @@ def update_room(ctx: ManagerSession, room_id: uuid.UUID, body: RoomIn) -> Room:
         _link(session, room, None)
     _flush(session)
     _link(session, room, body.linked_room_id)
-    return room
+    return _room_out(room)
 
 
 @router.post("/rooms/{room_id}/beds", response_model=BedOut, status_code=201)
@@ -328,15 +340,75 @@ def create_bed(ctx: ManagerSession, room_id: uuid.UUID, body: BedIn) -> Bed:
     return bed
 
 
+def _bed_for_write(session: Session, staff: Staff, bed_id: uuid.UUID) -> Bed:
+    bed = _get(session, Bed, bed_id, "Bed")
+    if bed.removed_at is not None:
+        raise HTTPException(404, "Bed not found")
+    _room_for_write(session, staff, bed.room_id)
+    return bed
+
+
 @router.put("/beds/{bed_id}", response_model=BedOut)
 def update_bed(ctx: ManagerSession, bed_id: uuid.UUID, body: BedIn) -> Bed:
     session, staff = ctx
-    bed = _get(session, Bed, bed_id, "Bed")
-    _room_for_write(session, staff, bed.room_id)
+    bed = _bed_for_write(session, staff, bed_id)
     _get(session, BedType, body.bed_type_id, "Bed type")
     _apply(bed, body)
     _flush(session)
     return bed
+
+
+# Bookings still to happen on a bed: these must move to another bed before it can go.
+UPCOMING_STATUSES = (
+    BookingStatus.booked,
+    BookingStatus.confirmed,
+    BookingStatus.checked_in,
+    BookingStatus.in_service,
+)
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+@router.delete("/beds/{bed_id}", status_code=204)
+def remove_bed(ctx: ManagerSession, bed_id: uuid.UUID) -> None:
+    """Remove a bed from its room.
+
+    Refused while a booking still to come uses the bed: move those first. A bed that was
+    never booked is deleted. One with past bookings is kept for their history (they
+    still name it) but marked removed: hidden from Setup, the board and booking.
+    """
+    session, staff = ctx
+    bed = _bed_for_write(session, staff, bed_id)
+    tz = ZoneInfo(_get(session, Branch, bed.room.branch_id, "Branch").timezone)
+    upcoming = list(
+        session.scalars(
+            select(BookingItem.starts_at)
+            .where(
+                BookingItem.bed_id == bed.id,
+                BookingItem.status.in_(UPCOMING_STATUSES),
+                BookingItem.ends_at > _now(),
+            )
+            .order_by(BookingItem.starts_at)
+        )
+    )
+    if upcoming:
+        first = upcoming[0].astimezone(tz)
+        n = len(upcoming)
+        raise HTTPException(
+            409,
+            f"{bed.label} has {n} booking{'s' if n > 1 else ''} still to come (the first on "
+            f"{first:%a %d %b at %I:%M %p}). Move {'them' if n > 1 else 'it'} to another bed, "
+            "then remove the bed. Or untick Active to stop new bookings for now.",
+        )
+    used = session.scalar(select(BookingItem.id).where(BookingItem.bed_id == bed.id).limit(1))
+    if used is None:
+        session.delete(bed)
+    else:
+        bed.removed_at = _now()
+        bed.active = False
+    _flush(session)
 
 
 # --- Services ------------------------------------------------------------------------
@@ -372,6 +444,15 @@ def _apply_variant(v: ServiceVariant, body: VariantIn) -> None:
 class ServiceIn(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     category: str | None = None
+    description: str | None = Field(
+        default=None, max_length=1000, description="Shown to the desk when choosing the service"
+    )
+
+    @field_validator("category", "description")
+    @classmethod
+    def _blank_is_none(cls, v: str | None) -> str | None:
+        return v.strip() or None if v is not None else None
+
     bed_type_id: uuid.UUID
     buffer_before_min: int = Field(default=0, ge=0, le=120)
     buffer_after_min: int = Field(default=20, ge=0, le=120)
@@ -383,6 +464,7 @@ class ServiceOut(Out):
     id: uuid.UUID
     name: str
     category: str | None
+    description: str | None
     bed_type_id: uuid.UUID
     buffer_before_min: int
     buffer_after_min: int

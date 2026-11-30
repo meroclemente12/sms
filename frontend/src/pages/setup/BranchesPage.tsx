@@ -291,11 +291,19 @@ function RoomEditor({
 }
 
 function BedRow({ bed, bedTypes, canEdit, onChange }: { bed: Room['beds'][number]; bedTypes: BedType[]; canEdit: boolean; onChange: () => void }) {
-  const { error, run } = useAction()
+  const { busy, error, run } = useAction()
+  const [confirming, setConfirming] = useState(false)
   const typeName = bedTypes.find((t) => t.id === bed.bed_type_id)?.name ?? ''
 
   async function update(patch: Partial<{ label: string; bed_type_id: string; active: boolean }>) {
     if (await run(() => api(`/beds/${bed.id}`, { method: 'PUT', json: { label: bed.label, bed_type_id: bed.bed_type_id, active: bed.active, ...patch } }))) onChange()
+  }
+
+  async function remove() {
+    // Refused while bookings still to come use the bed; the reason shows under the row.
+    const ok = await run(() => api(`/beds/${bed.id}`, { method: 'DELETE' }))
+    setConfirming(false)
+    if (ok) onChange()
   }
 
   return (
@@ -319,6 +327,22 @@ function BedRow({ bed, bedTypes, canEdit, onChange }: { bed: Room['beds'][number
       ) : (
         <StatusPill active={bed.active} />
       )}
+      {canEdit &&
+        (confirming ? (
+          <span className="bed-remove">
+            Remove {bed.label}?
+            <button type="button" className="danger solid" disabled={busy} onClick={() => void remove()}>
+              Yes, remove
+            </button>
+            <button type="button" onClick={() => setConfirming(false)}>
+              Keep
+            </button>
+          </span>
+        ) : (
+          <button type="button" className="danger" onClick={() => setConfirming(true)}>
+            Remove
+          </button>
+        ))}
       <ErrorNote message={error} />
     </li>
   )

@@ -2278,3 +2278,34 @@ button.att-button.has-files {
 .att-meta .inline-form input {
   width: 100%;
 }
+
+/* The chosen service's description under the service picker (New booking, Walk-in). */
+.service-description {
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  font-size: 13px;
+  color: var(--muted);
+  background: var(--bg);
+  border-radius: 6px;
+  white-space: pre-line;
+}
+
+/* A full-width field in an inline form (e.g. a description box). */
+.inline-form > .field-wide {
+  flex-basis: 100%;
+}
+
+.service .service-desc {
+  margin: 4px 0;
+  white-space: pre-line;
+}
+
+.bed-remove {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.bed > .error {
+  flex-basis: 100%;
+}

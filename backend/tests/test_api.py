@@ -4,6 +4,7 @@ These run against committed data (the API opens its own connections), so each te
 two fresh spas and deletes them afterwards.
 """
 
+import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -13,9 +14,10 @@ from sqlalchemy import delete
 from sqlalchemy.orm import Session
 
 from app import models as m
+from app.api import setup as setup_api
 from app.api.main import app
 from app.security import hash_password
-from tests.conftest import MNL, Spa, at, make_spa
+from tests.conftest import DAY, MNL, Spa, at, make_spa
 
 PW = "correct-horse-1"
 
@@ -233,6 +235,75 @@ def test_branch_room_bed_setup(world):
         json={"label": "C1", "bed_type_id": bt["id"], "active": False},
     )
     assert r.json()["active"] is False
+
+
+def test_remove_bed(world, engine, monkeypatch):
+    a = world.a
+    h = world.login("mgr@banahaw.ph")
+    booked = _book(world, world.login("desk@banahaw.ph"))  # 10:00 to 11:00
+    bed_id = booked["items"][0]["bed_id"]
+    label = booked["items"][0]["bed_label"]
+
+    # Still to come: refused, with the first booking named.
+    monkeypatch.setattr(setup_api, "_now", lambda: at(9))
+    r = world.client.delete(f"/beds/{bed_id}", headers=h)
+    assert r.status_code == 409, r.text
+    assert "1 booking still to come" in r.json()["detail"]
+    assert "10:00 AM" in r.json()["detail"]
+
+    # Once it is over, the bed is kept for history but hidden and never offered again.
+    monkeypatch.setattr(setup_api, "_now", lambda: at(12))
+    assert world.client.delete(f"/beds/{bed_id}", headers=h).status_code == 204
+    rooms = world.client.get(f"/branches/{a.branch.id}/rooms", headers=h).json()
+    labels = {b["label"] for r in rooms for b in r["beds"]}
+    assert label not in labels
+    detail = world.client.get(f"/bookings/{booked['id']}", headers=h).json()
+    assert detail["items"][0]["bed_label"] == label
+    board = world.client.get(f"/branches/{a.branch.id}/board?date={DAY}", headers=h).json()
+    assert bed_id not in {b["id"] for b in board["beds"]}
+    again = _book(world, world.login("desk@banahaw.ph"), starts_at=at(14).isoformat())
+    assert again["items"][0]["bed_id"] != bed_id
+    assert world.client.delete(f"/beds/{bed_id}", headers=h).status_code == 404
+    assert (
+        world.client.put(
+            f"/beds/{bed_id}",
+            headers=h,
+            json={"label": label, "bed_type_id": str(a.bed_a.bed_type_id)},
+        ).status_code
+        == 404
+    )
+
+    # Never booked: deleted outright.
+    spare = world.client.post(
+        f"/rooms/{a.bed_b.room_id}/beds",
+        headers=h,
+        json={"label": "B2", "bed_type_id": str(a.bed_b.bed_type_id)},
+    ).json()
+    assert world.client.delete(f"/beds/{spare['id']}", headers=h).status_code == 204
+    with Session(engine) as s:
+        assert s.get(m.Bed, uuid.UUID(spare["id"])) is None
+
+    # Front desk cannot remove beds.
+    desk = world.login("desk@banahaw.ph")
+    assert world.client.delete(f"/beds/{a.bed_b.id}", headers=desk).status_code == 403
+
+
+def test_service_description(world):
+    h = world.login("owner@banahaw.ph")
+    bed_type = world.client.get("/bed-types", headers=h).json()[0]["id"]
+    body = {"name": "Hilot", "category": "Massage", "bed_type_id": bed_type}
+    svc = world.client.post(
+        "/services", headers=h, json={**body, "description": "  Traditional Filipino massage.  "}
+    ).json()
+    assert svc["description"] == "Traditional Filipino massage."
+    r = world.client.put(f"/services/{svc['id']}", headers=h, json={**body, "description": " "})
+    assert r.json()["description"] is None
+    listed = {s["id"]: s for s in world.client.get("/services", headers=h).json()}
+    assert listed[svc["id"]]["description"] is None
+    long = world.client.put(
+        f"/services/{svc['id']}", headers=h, json={**body, "description": "x" * 1001}
+    )
+    assert long.status_code == 422
 
 
 def test_services_and_branch_prices(world):
