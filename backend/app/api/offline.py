@@ -66,12 +66,11 @@ from app.models import (
     Booking,
     BookingItem,
     BookingStatus,
+    BookingType,
     Branch,
     Client,
     DiscountCode,
     Room,
-    Service,
-    ServiceVariant,
     Shift,
     SyncOp,
     Therapist,
@@ -533,7 +532,14 @@ def _create_booking(db: Session, staff: Staff, body: BookingIn, at: datetime) ->
         wishes = [GuestWish(None, g.preferred_gender, None) for g in body.guests]
         try:
             with db.begin_nested():
-                pairs = pick_pairs(db, body.branch_id, body.variant_id, body.starts_at, wishes)
+                pairs = pick_pairs(
+                    db,
+                    body.branch_id,
+                    body.variant_id,
+                    body.starts_at,
+                    wishes,
+                    booking_type=body.booking_type,
+                )
                 fixed = body.model_copy(deep=True)
                 for g, pair in zip(fixed.guests, pairs, strict=True):
                     g.therapist_id, g.bed_id = pair.therapist_id, pair.bed_id
@@ -575,6 +581,7 @@ def _save_conflict(db: Session, staff: Staff, op: OpIn, at: datetime) -> dict:
         status=BookingStatus.conflict,
         booking_id=body.id,
         attributes={"intended_status": str(status), "offline": True},
+        booking_type=body.booking_type,
     )
     _stamp(db, booking.id, at)
     return _jsonable(_out(db, booking))
@@ -669,13 +676,11 @@ def _linked_room_problems(db: Session, b: Booking, item: BookingItem, tz: str) -
     if room.linked_room_id is None:
         return []
     partner = db.get(Room, room.linked_room_id)
-    mine_couples = db.get(ServiceVariant, item.service_variant_id).service.guest_count == 2
+    mine_couple = b.booking_type == BookingType.couple
     rows = db.execute(
-        select(BookingItem, Client.name, Service.guest_count, Room.name)
+        select(BookingItem, Client.name, Booking.booking_type, Room.name)
         .join(Booking, Booking.id == BookingItem.booking_id)
         .join(Client, Client.id == Booking.client_id)
-        .join(ServiceVariant, ServiceVariant.id == BookingItem.service_variant_id)
-        .join(Service, Service.id == ServiceVariant.service_id)
         .join(Bed, Bed.id == BookingItem.bed_id)
         .join(Room, Room.id == Bed.room_id)
         .where(
@@ -687,12 +692,12 @@ def _linked_room_problems(db: Session, b: Booking, item: BookingItem, tz: str) -
         )
     )
     out = []
-    for other, client, guests, room_name in rows:
+    for other, client, kind, room_name in rows:
         when = f"{_fmt(other.starts_at, tz)}–{_fmt(other.ends_at, tz)}"
-        if guests == 2:
+        if kind == BookingType.couple:
             pair = f"{room.name} and {partner.name}"
-            out.append(f"{pair} are joined for {client}'s couples booking {when}")
-        elif mine_couples:
+            out.append(f"{pair} are joined for {client}'s couple booking {when}")
+        elif mine_couple:
             out.append(f"{room_name} is used by {client} {when}, so the rooms cannot be joined")
     return out
 
@@ -776,7 +781,14 @@ def suggestions(ctx: DeskSession, booking_id: uuid.UUID) -> Suggestions:
     seen: set[tuple] = set()
     for keep in [True, False] if requested else [False]:
         try:
-            pairs = pick_pairs(db, b.branch_id, variant_id, start, _wishes(b, keep_therapist=keep))
+            pairs = pick_pairs(
+                db,
+                b.branch_id,
+                variant_id,
+                start,
+                _wishes(b, keep_therapist=keep),
+                booking_type=b.booking_type,
+            )
         except (NotAvailable, ValueError):
             continue
         key = tuple((p.therapist_id, p.bed_id) for p in pairs)
@@ -800,6 +812,7 @@ def suggestions(ctx: DeskSession, booking_id: uuid.UUID) -> Suggestions:
             after=earliest,
             until=closes,
             limit=60,
+            booking_type=b.booking_type,
         )
     except (NotAvailable, ValueError):
         pass

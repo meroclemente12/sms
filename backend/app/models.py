@@ -66,6 +66,14 @@ class RoomType(enum.StrEnum):
     wet = "wet"
 
 
+class BookingType(enum.StrEnum):
+    """How many guests a booking has and which rooms it may use."""
+
+    single = "single"  # one guest
+    couple = "couple"  # two guests side by side: a couples room or a joined linked pair
+    group = "group"  # 2 to 12 guests, each with their own therapist and bed, any rooms
+
+
 class BookingStatus(enum.StrEnum):
     booked = "booked"
     confirmed = "confirmed"
@@ -453,7 +461,10 @@ class BookingChannel(TimestampMixin, Base):
 
 class Booking(TimestampMixin, Base):
     __tablename__ = "bookings"
-    __table_args__ = (_enum_check("status", BookingStatus),)
+    __table_args__ = (
+        _enum_check("status", BookingStatus),
+        _enum_check("booking_type", BookingType),
+    )
 
     id: Mapped[uuid.UUID] = _pk()
     tenant_id: Mapped[uuid.UUID] = _tenant_fk()
@@ -461,6 +472,9 @@ class Booking(TimestampMixin, Base):
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("clients.id"), index=True)
     channel_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("booking_channels.id"))
     status: Mapped[str] = mapped_column(String(20), default=BookingStatus.booked)
+    booking_type: Mapped[str] = mapped_column(
+        String(10), default=BookingType.single, server_default=BookingType.single.value
+    )
     notes: Mapped[str | None] = mapped_column(Text)
     created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
 

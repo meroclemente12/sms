@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import type { FormEvent } from 'react'
 import { api, isMember, priceAt } from '../api'
-import type { Booking, Channel, Client, GuestWish, PreferredGender, Price, Service, Slot, Therapist } from '../api'
+import type { Booking, BookingType, Channel, Client, GuestWish, PreferredGender, Price, Service, Slot, Therapist } from '../api'
 import { Drawer, ErrorNote, Field } from '../components/ui'
 import { useAction, useLoad } from '../components/hooks'
 import { useBusinessDay } from '../auth'
@@ -31,6 +31,12 @@ const MAX_GROUP = 12
 const UNCATEGORISED = 'Other services'
 
 type GenderFilter = '' | PreferredGender
+
+const BOOKING_TYPES: [BookingType, string][] = [
+  ['single', 'Single'],
+  ['couple', 'Couple'],
+  ['group', 'Multiple'],
+]
 
 /** All / Male / Female: filters the therapist list and is the guest's gender wish. */
 function GenderChoice({ value, onChange, label }: { value: GenderFilter; onChange: (g: GenderFilter) => void; label: string }) {
@@ -110,7 +116,9 @@ export default function NewBooking({
   const business = useBusinessDay()
   const [day, setDay] = useState(start.walkIn ? business.today() : start.day)
   const [guests, setGuests] = useState<GuestForm[]>([{ ...NO_GUEST, therapistId: start.therapistId ?? '' }])
-  const [size, setSize] = useState(1)
+  const [chosenType, setChosenType] = useState<BookingType>('single')
+  // Guests in a Multiple (group) booking: 2 to 12.
+  const [size, setSize] = useState(2)
   const [males, setMales] = useState(0)
   const [females, setFemales] = useState(0)
   const [slot, setSlot] = useState<Slot | null>(null)
@@ -120,10 +128,14 @@ export default function NewBooking({
   const channel = channelId || (start.walkIn ? walkInChannel?.id : setup.data?.channels.find((c) => c.code === 'phone')?.id) || ''
   const price = setup.data?.prices.find((p) => p.variant_id === variantId)
   const service = setup.data?.services.find((s) => s.id === price?.service_id)
-  const couples = service?.guest_count === 2
-  // A group: several guests, each with their own therapist and bed, all starting together.
-  const group = !couples && size > 1
-  const guestCount = couples ? 2 : size
+  // A couples service (one price for two) is always booked as a Couple.
+  const couplesService = service?.guest_count === 2
+  const bookingType: BookingType = couplesService ? 'couple' : chosenType
+  // Couple: two guests side by side in a couples room or two joined linked rooms.
+  const couple = bookingType === 'couple'
+  // Multiple: several guests, each with their own therapist and bed, all starting together.
+  const group = bookingType === 'group'
+  const guestCount = couple ? 2 : group ? size : 1
   const anyCount = Math.max(0, size - males - females)
   const isToday = day === business.today()
   // Today only therapists the desk has clocked in can take guests.
@@ -153,19 +165,25 @@ export default function NewBooking({
       shownGuests.map((g, i) => ({
         therapist_id: g.therapistId || null,
         preferred_gender: g.gender || null,
-        bed_id: i === 0 && guestCount === 1 && start.bedId ? start.bedId : null,
+        bed_id: i === 0 && bookingType === 'single' && start.bedId ? start.bedId : null,
       })),
-    [shownGuests, guestCount, start.bedId],
+    [shownGuests, bookingType, start.bedId],
   )
   // Members pay the member price (the client who booked; in a group, their own place).
   const member = isMember(client, day)
   const charge = price ? priceAt(price) : null
   const memberPrice = member && charge?.member != null ? Number(charge.member) : null
   const unitPrice = charge ? Number(charge.price) : 0
-  const total = couples ? (memberPrice ?? unitPrice) : (memberPrice ?? unitPrice) + unitPrice * (size - 1)
+  // A couples service has one price for both; otherwise every guest pays the service price.
+  const total = couplesService ? (memberPrice ?? unitPrice) : (memberPrice ?? unitPrice) + unitPrice * (guestCount - 1)
+
+  function chooseType(t: BookingType) {
+    setChosenType(t)
+    setSlot(null) // the desk picks a time again for the new type
+  }
 
   function changeSize(n: number) {
-    const next = Math.max(1, Math.min(MAX_GROUP, n))
+    const next = Math.max(2, Math.min(MAX_GROUP, n))
     setSize(next)
     const m = Math.min(males, next)
     setMales(m)
@@ -239,6 +257,7 @@ export default function NewBooking({
           })),
           notes: notes.trim() || null,
           check_in_now: start.walkIn,
+          booking_type: bookingType,
         },
         client,
       )
@@ -271,6 +290,36 @@ export default function NewBooking({
                   </label>
                 ))}
             </fieldset>
+          )}
+
+          <fieldset className="segmented booking-type">
+            <legend>Booking type</legend>
+            {BOOKING_TYPES.map(([t, label]) => {
+              const disabled = couplesService && t !== 'couple'
+              return (
+                <label
+                  key={t}
+                  className={`seg${bookingType === t ? ' on' : ''}${disabled ? ' off' : ''}`}
+                  title={disabled ? `${service?.name} is a couples service` : undefined}
+                >
+                  <input
+                    type="radio"
+                    name="booking-type"
+                    value={t}
+                    checked={bookingType === t}
+                    disabled={disabled}
+                    onChange={() => chooseType(t)}
+                  />
+                  {label}
+                </label>
+              )
+            })}
+          </fieldset>
+          {couple && (
+            <p className="muted small booking-type-note">
+              Two guests side by side, in a couples room or two linked rooms joined into one.
+              {couplesService && ` ${service?.name} is a couples service.`}
+            </p>
           )}
 
           <section>
@@ -308,25 +357,21 @@ export default function NewBooking({
                 {memberPrice !== null ? (
                   <>
                     pays the member price: <strong>{peso(memberPrice)}</strong> instead of {peso(unitPrice)}
-                    {group && ' (the other guests pay the normal price)'}.
+                    {guestCount > 1 && !couplesService && ' (the other guests pay the normal price)'}.
                   </>
                 ) : (
                   'is a member, but this service has no member price.'
                 )}
               </p>
             )}
-            {!couples && (
+            {group && (
               <div className="group-size">
-                <Count label="Guests" value={size} max={MAX_GROUP} onChange={(n) => changeSize(Math.max(1, n))} />
-                {group && (
-                  <>
-                    <Count label="Male therapists" value={males} max={size} onChange={(n) => changeCount('male', n)} />
-                    <Count label="Female therapists" value={females} max={size} onChange={(n) => changeCount('female', n)} />
-                    <p className="muted small group-any">
-                      {anyCount === 0 ? 'Every guest has a gender set.' : `${anyCount} with any therapist.`}
-                    </p>
-                  </>
-                )}
+                <Count label="Guests" value={size} max={MAX_GROUP} onChange={changeSize} />
+                <Count label="Male therapists" value={males} max={size} onChange={(n) => changeCount('male', n)} />
+                <Count label="Female therapists" value={females} max={size} onChange={(n) => changeCount('female', n)} />
+                <p className="muted small group-any">
+                  {anyCount === 0 ? 'Every guest has a gender set.' : `${anyCount} with any therapist.`}
+                </p>
               </div>
             )}
             {isToday && (
@@ -384,6 +429,7 @@ export default function NewBooking({
                 day={day}
                 after={after}
                 guests={wishes}
+                bookingType={bookingType}
                 preferTime={start.walkIn ? null : (start.time ?? null)}
                 pickFirst={start.walkIn}
                 limit={start.walkIn ? 8 : 60}
@@ -404,6 +450,7 @@ export default function NewBooking({
             <button className="primary" disabled={busy || !client || !slot || !channel}>
               {start.walkIn ? 'Book and check in' : 'Book'}
               {group && ` ${size} guests`}
+              {couple && ' couple'}
               {price && ` · ${peso(total)}`}
             </button>
             <button type="button" onClick={onClose}>

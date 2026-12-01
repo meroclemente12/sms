@@ -2,7 +2,7 @@
 // the offline pack and the bookings saved on this computer. The server checks every
 // offline booking again when it syncs, so a clash with a change made elsewhere is caught.
 
-import type { Board, GuestWish, PairRef, Service, Slot, Therapist } from '../api'
+import type { Board, BookingType, GuestWish, PairRef, Service, Slot, Therapist } from '../api'
 import { addDays, businessDayOf, businessToday, minutesOf, zonedIso } from '../time'
 import type { OfflinePack, PackBed } from './types'
 import { ACTIVE } from './types'
@@ -117,7 +117,7 @@ function roomUse(ctx: Ctx, w: Window) {
   const { items } = near(ctx, w.start)
   const roomOf = new Map(ctx.pack.beds.map((b) => [b.id, b.room_id]))
   const busy = new Set<string>()
-  const joined = new Set<string>() // rooms with a couples booking in them
+  const joined = new Set<string>() // rooms with a couple booking in them
   for (const it of items) {
     if (!overlaps(Date.parse(it.blocked_from), Date.parse(it.blocked_until), w.blockedFrom, w.blockedUntil)) continue
     const room = roomOf.get(it.bed_id)
@@ -144,7 +144,7 @@ function freeBeds(ctx: Ctx, service: Service, w: Window, roomType?: string): Pac
       (b) =>
         b.bed_type_id === service.bed_type_id &&
         (!roomType || b.room_type === roomType) &&
-        // Two linked rooms joined for a couples booking are one room until it ends.
+        // Two linked rooms joined for a couple booking are one room until it ends.
         !(b.linked_room_id && (joined.has(b.room_id) || joined.has(b.linked_room_id))) &&
         !items.some((it) => it.bed_id === b.id && overlaps(Date.parse(it.blocked_from), Date.parse(it.blocked_until), w.blockedFrom, w.blockedUntil)) &&
         !blocks.some((bl) => bl.bed_id === b.id && overlaps(Date.parse(bl.starts_at), Date.parse(bl.ends_at), w.blockedFrom, w.blockedUntil)),
@@ -171,35 +171,57 @@ function findPairs(ctx: Ctx, variantId: string, start: number, wish: GuestWish):
   return therapists.flatMap((t) => beds.map((b) => pair(t, b)))
 }
 
-function findCouples(ctx: Ctx, variantId: string, start: number, wishes: GuestWish[]): PairRef[] {
-  const { service, variant } = lookup(ctx, variantId)
-  const w = windowFor(service, variant.duration_min, start)
+/** Where a couple can lie side by side, best first: two free beds in one couples room, else
+ *  one bed in each room of a linked pair that can be joined (nothing booked in either). */
+function coupleSpaces(ctx: Ctx, service: Service, w: Window): [PackBed, PackBed][] {
   const byRoom = new Map<string, PackBed[]>()
-  for (const b of freeBeds(ctx, service, w, 'couples')) byRoom.set(b.room_id, [...(byRoom.get(b.room_id) ?? []), b])
-  const room = [...byRoom.values()].find((beds) => beds.length >= 2) ?? linkedPairsFree(ctx, service, w)[0]
-  if (!room) throw new NotAvailable('No couples room with two free beds at that time')
-  const first = freeTherapists(ctx, service, w, wishes[0].therapist_id, wishes[0].preferred_gender)
-  const second = freeTherapists(ctx, service, w, wishes[1].therapist_id, wishes[1].preferred_gender)
-  for (const t1 of first) for (const t2 of second) if (t1.id !== t2.id) return [pair(t1, room[0]), pair(t2, room[1])]
-  throw new NotAvailable('Not enough free therapists for a couples booking')
-}
-
-/** Linked room pairs that can be joined into a couples room: nothing booked in either room
- *  and a free bed of the right type in each. */
-function linkedPairsFree(ctx: Ctx, service: Service, w: Window): PackBed[][] {
-  const free = new Map<string, PackBed>()
-  for (const b of freeBeds(ctx, service, w)) if (!free.has(b.room_id)) free.set(b.room_id, b)
+  for (const b of freeBeds(ctx, service, w)) byRoom.set(b.room_id, [...(byRoom.get(b.room_id) ?? []), b])
+  const out: [PackBed, PackBed][] = []
+  for (const beds of byRoom.values()) {
+    if (beds[0].room_type !== 'couples') continue
+    for (let i = 0; i < beds.length; i++) for (let j = i + 1; j < beds.length; j++) out.push([beds[i], beds[j]])
+  }
   const { busy } = roomUse(ctx, w)
   const seen = new Set<string>()
-  const out: PackBed[][] = []
-  for (const [room, bed] of [...free.entries()].sort((a, b) => a[1].room_name.localeCompare(b[1].room_name))) {
-    const partner = bed.linked_room_id
-    if (!partner || seen.has(room) || !free.has(partner)) continue
+  for (const [room, beds] of [...byRoom.entries()].sort((a, b) => a[1][0].room_name.localeCompare(b[1][0].room_name))) {
+    const partner = beds[0].linked_room_id
+    if (!partner || seen.has(room) || !byRoom.has(partner)) continue
     seen.add(room).add(partner)
     if (busy.has(room) || busy.has(partner)) continue
-    out.push([bed, free.get(partner)!])
+    for (const a of beds) for (const b of byRoom.get(partner)!) out.push([a, b])
   }
   return out
+}
+
+/** Two therapists and two beds side by side (any service), as the server's find_couples. */
+function findCouples(ctx: Ctx, variantId: string, start: number, wishes: GuestWish[], prefer?: PairRef[]): PairRef[] {
+  const { service, variant } = lookup(ctx, variantId)
+  const w = windowFor(service, variant.duration_min, start)
+  const [b0, b1] = [wishes[0].bed_id ?? null, wishes[1].bed_id ?? null]
+  const spaces: [PackBed, PackBed][] = []
+  for (const [a, b] of coupleSpaces(ctx, service, w)) {
+    for (const [first, second] of [[a, b], [b, a]] as [PackBed, PackBed][]) {
+      if ((b0 && first.id !== b0) || (b1 && second.id !== b1)) continue
+      spaces.push([first, second])
+      if (!b0 && !b1) break
+    }
+  }
+  if (spaces.length === 0) {
+    throw new NotAvailable(b0 || b1 ? 'Those beds are not a free couples room at that time' : 'No couple-compatible room free at that time')
+  }
+  if (prefer) {
+    const mine = new Set(prefer.map((p) => p.bed_id))
+    spaces.sort((x, y) => y.filter((b) => mine.has(b.id)).length - x.filter((b) => mine.has(b.id)).length)
+  }
+  const [bed0, bed1] = spaces[0]
+  const first = freeTherapists(ctx, service, w, wishes[0].therapist_id, wishes[0].preferred_gender)
+  const second = freeTherapists(ctx, service, w, wishes[1].therapist_id, wishes[1].preferred_gender)
+  if (prefer?.length === 2) {
+    first.sort((x, y) => Number(x.id !== prefer[0].therapist_id) - Number(y.id !== prefer[0].therapist_id))
+    second.sort((x, y) => Number(x.id !== prefer[1].therapist_id) - Number(y.id !== prefer[1].therapist_id))
+  }
+  for (const t1 of first) for (const t2 of second) if (t1.id !== t2.id) return [pair(t1, bed0), pair(t2, bed1)]
+  throw new NotAvailable('Not enough free therapists for a couple booking')
 }
 
 function findGroup(ctx: Ctx, variantId: string, start: number, wishes: GuestWish[]): PairRef[] {
@@ -246,14 +268,28 @@ function findGroup(ctx: Ctx, variantId: string, start: number, wishes: GuestWish
   return wishes.map((_, i) => pair(chosenT[i], chosenB[i]))
 }
 
-/** The best therapist and bed for each guest at `start`, honouring each guest's wishes. */
-export function pickPairs(ctx: Ctx, variantId: string, start: number, wishes: GuestWish[]): PairRef[] {
+/** The booking's type: the one the desk chose, else what the guests and service say. */
+export function bookingTypeFor(service: Service, guests: number, bookingType?: BookingType | null): BookingType {
+  if (!bookingType) return service.guest_count === 2 ? 'couple' : guests === 1 ? 'single' : 'group'
+  if (service.guest_count === 2 && bookingType !== 'couple') throw new NotAvailable(`${service.name} is a couples service: book it as Couple`)
+  return bookingType
+}
+
+function checkGuestCount(service: Service, guests: number, bookingType?: BookingType | null): BookingType {
+  const kind = bookingTypeFor(service, guests, bookingType)
+  if (kind === 'single' && guests !== 1) throw new NotAvailable('A single booking is for one guest')
+  if (kind === 'couple' && guests !== 2) throw new NotAvailable('A couple booking is for two guests')
+  if (kind === 'group' && (guests < 2 || guests > MAX_GROUP)) throw new NotAvailable(`A group booking is for 2 to ${MAX_GROUP} guests`)
+  return kind
+}
+
+/** The best therapist and bed for each guest at `start`, honouring each guest's wishes.
+ *  `prefer` keeps a moved booking where it is when it still fits. */
+export function pickPairs(ctx: Ctx, variantId: string, start: number, wishes: GuestWish[], bookingType?: BookingType | null, prefer?: PairRef[]): PairRef[] {
   const { service } = lookup(ctx, variantId)
-  if (service.guest_count === 1) {
-    if (wishes.length < 1 || wishes.length > MAX_GROUP) throw new NotAvailable(`Book 1 to ${MAX_GROUP} guests for ${service.name}`)
-  } else if (wishes.length !== service.guest_count) throw new NotAvailable(`${service.name} needs ${service.guest_count} guest(s)`)
-  if (service.guest_count === 1 && wishes.length > 1) return findGroup(ctx, variantId, start, wishes)
-  if (wishes.length === 2) return findCouples(ctx, variantId, start, wishes)
+  const kind = checkGuestCount(service, wishes.length, bookingType)
+  if (kind === 'group') return findGroup(ctx, variantId, start, wishes)
+  if (kind === 'couple') return findCouples(ctx, variantId, start, wishes, prefer)
   const wish = wishes[0]
   let pairs = findPairs(ctx, variantId, start, wish)
   if (wish.bed_id) pairs = pairs.filter((p) => p.bed_id === wish.bed_id)
@@ -266,9 +302,10 @@ export function findSlots(
   ctx: Ctx,
   variantId: string,
   wishes: GuestWish[],
-  opts: { day?: string | null; after?: string | null; limit?: number },
+  opts: { day?: string | null; after?: string | null; limit?: number; bookingType?: BookingType | null },
 ): Slot[] {
-  const { variant } = lookup(ctx, variantId)
+  const { service, variant } = lookup(ctx, variantId)
+  checkGuestCount(service, wishes.length, opts.bookingType) // a wrong ask is an error, not "nothing free"
   const price = ctx.pack.prices.find((p) => p.variant_id === variantId)
   if (price && !price.offered) throw new NotAvailable('This service is not offered at this branch')
   const day = opts.after ? dayOf(ctx, Date.parse(opts.after)) : opts.day
@@ -280,7 +317,7 @@ export function findSlots(
   const out: Slot[] = []
   for (let t = Math.ceil(from / step) * step; t + variant.duration_min * MIN <= closes && out.length < limit; t += step) {
     try {
-      out.push({ starts_at: new Date(t).toISOString(), pairs: pickPairs(ctx, variantId, t, wishes) })
+      out.push({ starts_at: new Date(t).toISOString(), pairs: pickPairs(ctx, variantId, t, wishes, opts.bookingType) })
     } catch (e) {
       if (!(e instanceof NotAvailable)) throw e
     }

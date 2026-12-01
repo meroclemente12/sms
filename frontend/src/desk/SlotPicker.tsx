@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { api } from '../api'
-import type { GuestWish, Slot } from '../api'
+import type { BookingType, GuestWish, Slot } from '../api'
 import { ErrorNote } from '../components/ui'
 import { clockIn, timeIn } from '../time'
 
@@ -17,6 +17,7 @@ export default function SlotPicker({
   day,
   after,
   guests,
+  bookingType,
   excludeBookingId,
   preferTime,
   pickFirst,
@@ -31,6 +32,8 @@ export default function SlotPicker({
   day: string
   after?: string | null
   guests: GuestWish[]
+  /** Single, couple or group; left out, the server works it out from the guests. */
+  bookingType?: BookingType | null
   excludeBookingId?: string
   preferTime?: string | null
   pickFirst?: boolean
@@ -41,7 +44,7 @@ export default function SlotPicker({
 }) {
   const [slots, setSlots] = useState<Slot[] | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const key = JSON.stringify({ branchId, variantId, day, after, guests, excludeBookingId, limit })
+  const key = JSON.stringify({ branchId, variantId, day, after, guests, bookingType, excludeBookingId, limit })
 
   useEffect(() => {
     let stale = false
@@ -57,6 +60,7 @@ export default function SlotPicker({
         guests,
         exclude_booking_id: excludeBookingId ?? null,
         limit,
+        booking_type: bookingType ?? null,
       },
     })
       .then((found) => {
@@ -79,6 +83,7 @@ export default function SlotPicker({
   if (slots.length === 0)
     return (
       <p className="note">
+        {bookingType === 'couple' && 'No couple-compatible room (a couples room or two linked rooms) is free with two therapists. '}
         {after
           ? 'Nothing free for the rest of today for this request. Try another therapist, gender or service, or book a later day.'
           : 'Nothing free that day for this request. Try another day, therapist or gender.'}

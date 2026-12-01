@@ -11,11 +11,18 @@ Code: `backend/app/scheduling.py` (availability engine, create, reschedule),
 - A **service** needs a bed type and has buffers: `buffer_before_min` (default 0) and
   `buffer_after_min` (default 20, bed cleanup). An item's `blocked_from`/`blocked_until`
   is the service time widened by the buffers.
-- **Couples** services (`guest_count = 2`) put two guests side by side in one couples
-  room, with two therapists, same start and end. The menu price covers the whole booking
-  and is split across the two items (an odd centavo goes to the first guest).
-- **Group** bookings: 1 to 12 guests (`MAX_GROUP`) on a one-guest service, all starting
-  together, each charged the menu price.
+- Every booking has a **type** (`bookings.booking_type`, chosen on New Booking):
+  - **single**: one guest;
+  - **couple**: two guests side by side, two therapists, same start and end, only in one
+    couples room or a linked room pair joined into one (never two unrelated rooms; the
+    server refuses it). Works with any service: on a one-guest service each guest pays
+    the menu price; a **couples service** (`guest_count = 2`) is always a couple and its
+    menu price covers both (split across the two items, odd centavo to the first guest);
+  - **group** ("Multiple" on screen): 2 to 12 guests (`MAX_GROUP`) on a one-guest
+    service, all starting together, each with their own therapist and bed in any rooms,
+    each charged the menu price.
+  Left out (older clients), the type follows the guests and service. A moved booking
+  keeps its type rules.
 - Each guest may carry a **wish**: a specific therapist, a preferred gender (`female` or
   `male`) or a bed.
 
@@ -54,7 +61,7 @@ Main functions:
 | Function | Use |
 | --- | --- |
 | `find_pairs` | Valid (therapist, bed) pairs for one guest at one start time |
-| `find_couples` | Two therapists + two beds in one couples room, or in a free linked room pair |
+| `find_couples` | Two therapists + two beds in one couples room, or in a free linked room pair (couple bookings, any service) |
 | `find_group` | One pair per guest for a group, all starting together |
 | `pick_pairs` | Best pair per guest honouring wishes; `prefer` keeps a moved booking on its current therapist/bed when still free |
 | `find_slots` | Start times from `after` (rounded up to `SLOT_STEP_MIN`, 15 min) whose service ends by closing, each with its pairs, earliest first |

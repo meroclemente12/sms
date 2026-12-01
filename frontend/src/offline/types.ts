@@ -2,6 +2,7 @@ import type {
   Board,
   Booking,
   BookingStatus,
+  BookingType,
   Channel,
   Client,
   PaymentKind,
@@ -94,6 +95,8 @@ export interface OpView {
   service_id?: string
   service_name?: string
   variant_label?: string
+  booking_type?: BookingType
+  /** A couple booking: its rooms are joined for it. */
   couples?: boolean
   starts_at?: string
   ends_at?: string
