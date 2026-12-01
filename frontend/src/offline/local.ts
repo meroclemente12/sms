@@ -1,7 +1,7 @@
 // Answers the app gets while offline, from what this computer saved: the last copy of
 // each page, the offline pack, and the changes waiting to be sent.
 
-import type { Board, Booking, Client, FundEntryList, GuestWish } from '../api'
+import type { Board, Booking, Client, FundEntryList, BookingType, GuestWish } from '../api'
 import { addDays, businessDayOf } from '../time'
 import { getCached } from './cache'
 import { activeOps } from './outbox'
@@ -94,6 +94,7 @@ interface SlotsBody {
   guests: GuestWish[]
   exclude_booking_id: string | null
   limit: number
+  booking_type?: BookingType | null
 }
 
 /** Answers to the few POSTs that only read (free-time search), worked out offline. */
@@ -107,7 +108,7 @@ export async function localPost(path: string, json: unknown): Promise<unknown> {
     const tz = pack.branch.timezone
     const day = body.after ? businessDayOf(body.after, tz, pack.branch.day_starts_at) : (body.date ?? pack.business_today)
     const ctx: Ctx = { pack, boards: await boardsAround(branchId, day), excludeBookingId: body.exclude_booking_id }
-    return findSlots(ctx, body.variant_id, body.guests, { day: body.date, after: body.after, limit: body.limit })
+    return findSlots(ctx, body.variant_id, body.guests, { day: body.date, after: body.after, limit: body.limit, bookingType: body.booking_type })
   }
   return undefined
 }

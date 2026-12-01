@@ -8,8 +8,10 @@ Hard rules (never overridden):
     for today, being clocked in at the front desk takes the place of the shift;
   * no overlapping time block on the therapist or the bed;
   * two linked rooms are used either as two single rooms or as one couples room, never
-    both at once: a couples booking across the pair keeps every bed in both rooms for
-    itself, and anything booked in either room keeps the pair from being joined.
+    both at once: a couple booking across the pair keeps every bed in both rooms for
+    itself, and anything booked in either room keeps the pair from being joined;
+  * a couple booking (type ``couple``, any service) has two guests side by side in one
+    couples room or in a linked pair joined into one, never in two unrelated rooms.
 
 The final guard against two desks booking the same slot at once is the pair of
 exclusion constraints on ``booking_items`` (see migration 0001).
@@ -23,6 +25,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import ROUND_DOWN, Decimal
+from itertools import combinations, product
 
 from sqlalchemy import and_, exists, func, not_, or_, select, text
 from sqlalchemy.exc import IntegrityError
@@ -36,6 +39,7 @@ from app.models import (
     BookingEvent,
     BookingItem,
     BookingStatus,
+    BookingType,
     Branch,
     BranchServicePrice,
     Client,
@@ -194,12 +198,14 @@ def free_therapists(
 
 
 def _couples_items():
-    """Active booking items of a couples service (two guests side by side)."""
+    """Active booking items of a couple booking (two guests side by side)."""
     return (
         select(BookingItem.id)
-        .join(ServiceVariant, ServiceVariant.id == BookingItem.service_variant_id)
-        .join(Service, Service.id == ServiceVariant.service_id)
-        .where(BookingItem.status.in_(ACTIVE_STATUSES), Service.guest_count == 2)
+        .join(Booking, Booking.id == BookingItem.booking_id)
+        .where(
+            BookingItem.status.in_(ACTIVE_STATUSES),
+            Booking.booking_type == BookingType.couple,
+        )
     )
 
 
@@ -213,7 +219,7 @@ def free_beds(
 ) -> list[Bed]:
     """Active beds of the right type, in open rooms, free for the window incl. buffers.
 
-    A bed in a linked room is not free while the pair is joined for a couples booking.
+    A bed in a linked room is not free while the pair is joined for a couple booking.
     """
     other = aliased(Bed)
     joined_for_couples = exists(
@@ -302,26 +308,44 @@ def single_order(beds: list[Bed], busy: set[uuid.UUID]) -> list[Bed]:
     return sorted(beds, key=rank)
 
 
-def linked_pairs_free(
+def couple_spaces(
     session: Session, branch_id: uuid.UUID, service: Service, w: Window
 ) -> list[tuple[Bed, Bed]]:
-    """Linked room pairs that can be joined into a couples room for the window: both
-    rooms open, nothing booked in either, and a free bed of the right type in each."""
-    free: dict[uuid.UUID, Bed] = {}
-    for bed in free_beds(session, branch_id, service, w):
-        free.setdefault(bed.room_id, bed)
-    busy = busy_rooms(session, branch_id, w)
+    """Where a couple can lie side by side for the window, best first: two free beds of
+    the right type in one couples room, else one bed in each room of a linked pair that
+    can be joined (both rooms open, nothing booked in either)."""
+    beds = free_beds(session, branch_id, service, w)
+    by_room: dict[uuid.UUID, list[Bed]] = {}
+    for bed in beds:
+        by_room.setdefault(bed.room_id, []).append(bed)
     out: list[tuple[Bed, Bed]] = []
+    for room_beds in by_room.values():
+        if room_beds[0].room.room_type == RoomType.couples:
+            out.extend(combinations(room_beds, 2))
+    busy = busy_rooms(session, branch_id, w)
     seen: set[uuid.UUID] = set()
-    for room_id, bed in sorted(free.items(), key=lambda kv: kv[1].room.name):
-        partner = bed.room.linked_room_id
-        if partner is None or room_id in seen or partner not in free:
+    for room_id, room_beds in sorted(by_room.items(), key=lambda kv: kv[1][0].room.name):
+        partner = room_beds[0].room.linked_room_id
+        if partner is None or room_id in seen or partner not in by_room:
             continue
         seen |= {room_id, partner}
         if room_id in busy or partner in busy:
             continue
-        out.append((bed, free[partner]))
+        out.extend(product(room_beds, by_room[partner]))
     return out
+
+
+def is_couple_space(session: Session, bed_ids: list[uuid.UUID]) -> bool:
+    """Two beds a couple can share: one couples room, or the two rooms of a linked pair."""
+    if len(bed_ids) != 2 or bed_ids[0] == bed_ids[1]:
+        return False
+    beds = [session.get(Bed, b) for b in bed_ids]
+    if any(b is None for b in beds):
+        return False
+    r1, r2 = beds[0].room, beds[1].room
+    if r1.id == r2.id:
+        return r1.room_type == RoomType.couples
+    return r1.linked_room_id == r2.id and r2.linked_room_id == r1.id
 
 
 def find_pairs(
@@ -356,23 +380,37 @@ def find_couples(
     *,
     therapist_ids: tuple[uuid.UUID | None, uuid.UUID | None] = (None, None),
     genders: tuple[str | None, str | None] = (None, None),
+    bed_ids: tuple[uuid.UUID | None, uuid.UUID | None] = (None, None),
+    prefer: list[Pair] | None = None,
 ) -> tuple[Pair, Pair]:
     """Two therapists and two beds, same start and end: in one couples room, or else in
-    two linked rooms joined into one."""
+    two linked rooms joined into one. Works for any service: a couples service, or a
+    one-guest service booked for a couple.
+
+    ``bed_ids`` are beds the desk chose (offline, or on the board); ``prefer`` keeps a
+    moved booking where it is when it still fits."""
     variant = session.get(ServiceVariant, variant_id)
     if variant is None or not variant.active:
         raise NotAvailable("Unknown service")
     service = variant.service
     w = window_for(variant, service, starts_at)
 
-    beds_by_room: dict[uuid.UUID, list[Bed]] = {}
-    for bed in free_beds(session, branch_id, service, w, room_type=RoomType.couples):
-        beds_by_room.setdefault(bed.room_id, []).append(bed)
-    room_beds = next((beds[:2] for beds in beds_by_room.values() if len(beds) >= 2), None)
-    if room_beds is None:
-        room_beds = next(iter(linked_pairs_free(session, branch_id, service, w)), None)
-    if room_beds is None:
-        raise NotAvailable("No couples room with two free beds at that time")
+    spaces: list[tuple[Bed, Bed]] = []
+    for a, b in couple_spaces(session, branch_id, service, w):
+        for first, second in ((a, b), (b, a)):
+            if bed_ids[0] not in (None, first.id) or bed_ids[1] not in (None, second.id):
+                continue
+            spaces.append((first, second))
+            if not any(bed_ids):
+                break  # either way round is the same space
+    if not spaces:
+        if any(bed_ids):
+            raise NotAvailable("Those beds are not a free couples room at that time")
+        raise NotAvailable("No couple-compatible room free at that time")
+    if prefer:
+        mine = {p.bed_id for p in prefer}
+        spaces.sort(key=lambda s: -sum(b.id in mine for b in s))
+    first_bed, second_bed = spaces[0]
 
     first = free_therapists(
         session, branch_id, service, w, therapist_id=therapist_ids[0], gender=genders[0]
@@ -380,14 +418,17 @@ def find_couples(
     second = free_therapists(
         session, branch_id, service, w, therapist_id=therapist_ids[1], gender=genders[1]
     )
+    if prefer and len(prefer) == 2:
+        first.sort(key=lambda t: t.id != prefer[0].therapist_id)
+        second.sort(key=lambda t: t.id != prefer[1].therapist_id)
     for t1 in first:
         for t2 in second:
             if t1.id != t2.id:
                 return (
-                    Pair(t1.id, room_beds[0].id, room_beds[0].room_id),
-                    Pair(t2.id, room_beds[1].id, room_beds[1].room_id),
+                    Pair(t1.id, first_bed.id, first_bed.room_id),
+                    Pair(t2.id, second_bed.id, second_bed.room_id),
                 )
-    raise NotAvailable("Not enough free therapists for a couples booking")
+    raise NotAvailable("Not enough free therapists for a couple booking")
 
 
 MAX_GROUP = 12
@@ -506,14 +547,11 @@ def check_linked_rooms(session: Session, booking: Booking) -> None:
         mine_bed = aliased(Bed)
         theirs = aliased(BookingItem)
         their_bed = aliased(Bed)
-        mine_svc, their_svc = aliased(Service), aliased(Service)
-        mine_var, their_var = aliased(ServiceVariant), aliased(ServiceVariant)
+        their_booking = aliased(Booking)
         clash = session.scalar(
             select(func.count())
             .select_from(mine)
             .join(mine_bed, mine_bed.id == mine.bed_id)
-            .join(mine_var, mine_var.id == mine.service_variant_id)
-            .join(mine_svc, mine_svc.id == mine_var.service_id)
             .join(
                 theirs,
                 and_(
@@ -524,14 +562,18 @@ def check_linked_rooms(session: Session, booking: Booking) -> None:
                 ),
             )
             .join(their_bed, their_bed.id == theirs.bed_id)
-            .join(their_var, their_var.id == theirs.service_variant_id)
-            .join(their_svc, their_svc.id == their_var.service_id)
+            .join(their_booking, their_booking.id == theirs.booking_id)
             .where(
                 mine.booking_id == booking.id,
                 mine.status.in_(ACTIVE_STATUSES),
                 mine_bed.room_id.in_(pair),
                 their_bed.room_id.in_(pair),
-                or_(mine_svc.guest_count == 2, their_svc.guest_count == 2),
+                # A couple booking holds both rooms; otherwise only another couple clashes.
+                *(
+                    []
+                    if booking.booking_type == BookingType.couple
+                    else [their_booking.booking_type == BookingType.couple]
+                ),
             )
         )
         if clash:
@@ -596,12 +638,36 @@ def guest_charges(
     return [(member_price if f else price, f) for f in flags]
 
 
-def check_guest_count(service: Service, guests: int) -> None:
-    if service.guest_count == 1:
-        if not 1 <= guests <= MAX_GROUP:
-            raise ValueError(f"Book 1 to {MAX_GROUP} guests for {service.name}")
-    elif guests != service.guest_count:
-        raise ValueError(f"{service.name} needs {service.guest_count} guest(s)")
+def booking_type_for(service: Service, guests: int, booking_type: str | None = None) -> str:
+    """The booking's type: the one the desk chose, else what the guests and service say
+    (a couples service is a couple, several guests a group, one guest single)."""
+    if booking_type is None:
+        if service.guest_count == 2:
+            return BookingType.couple
+        return BookingType.single if guests == 1 else BookingType.group
+    booking_type = BookingType(booking_type)
+    if service.guest_count == 2 and booking_type != BookingType.couple:
+        raise ValueError(f"{service.name} is a couples service: book it as Couple")
+    return booking_type
+
+
+def check_guest_count(service: Service, guests: int, booking_type: str | None = None) -> None:
+    """The number of guests fits the booking type (and the service)."""
+    kind = booking_type_for(service, guests, booking_type)
+    if kind == BookingType.single and guests != 1:
+        raise ValueError("A single booking is for one guest")
+    if kind == BookingType.couple and guests != 2:
+        raise ValueError("A couple booking is for two guests")
+    if kind == BookingType.group and not 2 <= guests <= MAX_GROUP:
+        raise ValueError(f"A group booking is for 2 to {MAX_GROUP} guests")
+
+
+def check_couple_space(session: Session, booking_type: str, pairs: list[Pair]) -> None:
+    """A couple is placed in one couples room or one linked pair, never apart."""
+    if booking_type == BookingType.couple and not is_couple_space(
+        session, [p.bed_id for p in pairs]
+    ):
+        raise ValueError("A couple booking needs a couples room or two linked rooms")
 
 
 def split_price(total: Decimal, guests: int) -> list[Decimal]:
@@ -637,17 +703,21 @@ def create_booking(
     status: BookingStatus = BookingStatus.booked,
     booking_id: uuid.UUID | None = None,
     attributes: dict | None = None,
+    booking_type: str | None = None,
 ) -> Booking:
     """Insert a booking with one item per guest, atomically.
 
     Raises ``SlotTaken`` if another desk took the therapist or bed first. ``booking_id``
-    is the id the desk chose (offline bookings carry their own id).
+    is the id the desk chose (offline bookings carry their own id). ``booking_type``
+    defaults to what the guests and service say (see ``booking_type_for``).
     """
     variant = session.get(ServiceVariant, variant_id)
     if variant is None:
         raise NotAvailable("Unknown service")
     service = variant.service
-    check_guest_count(service, len(guests))
+    kind = booking_type_for(service, len(guests), booking_type)
+    check_guest_count(service, len(guests), kind)
+    check_couple_space(session, kind, [g.pair for g in guests])
     w = window_for(variant, service, starts_at)
     charges = guest_charges(
         session, branch_id, variant, client_id, [g.guest_client_id for g in guests], w.starts_at
@@ -660,6 +730,7 @@ def create_booking(
         client_id=client_id,
         channel_id=channel_id,
         status=status,
+        booking_type=kind,
         notes=notes,
         created_by=user_id,
         attributes=attributes or {},
@@ -726,19 +797,23 @@ def pick_pairs(
     wishes: list[GuestWish],
     *,
     prefer: list[Pair] | None = None,
+    booking_type: str | None = None,
 ) -> tuple[Pair, ...]:
     """Best therapist + bed per guest, honouring each guest's wishes.
 
     ``prefer`` (one pair per guest) keeps a moved booking on its current therapist and
     bed when they are still free, so a reschedule changes as little as possible.
+    ``booking_type`` (single, couple, group) decides the rooms; left out, it follows the
+    guests and service.
     """
     variant = session.get(ServiceVariant, variant_id)
     if variant is None or not variant.active:
         raise NotAvailable("Unknown service")
-    check_guest_count(variant.service, len(wishes))
-    if variant.service.guest_count == 1 and len(wishes) > 1:
+    kind = booking_type_for(variant.service, len(wishes), booking_type)
+    check_guest_count(variant.service, len(wishes), kind)
+    if kind == BookingType.group:
         return find_group(session, branch_id, variant_id, starts_at, wishes, prefer=prefer)
-    if len(wishes) == 2:
+    if kind == BookingType.couple:
         w1, w2 = wishes
         return find_couples(
             session,
@@ -747,6 +822,8 @@ def pick_pairs(
             starts_at,
             therapist_ids=(w1.therapist_id, w2.therapist_id),
             genders=(w1.gender, w2.gender),
+            bed_ids=(w1.bed_id, w2.bed_id),
+            prefer=prefer,
         )
     wish = wishes[0]
     pairs = find_pairs(
@@ -785,6 +862,7 @@ def find_slots(
     until: datetime,
     step_min: int = 15,
     limit: int = 12,
+    booking_type: str | None = None,
 ) -> list[Slot]:
     """Start times from ``after`` (rounded up to the step) whose service ends by ``until``,
     each with the best pairs, earliest first."""
@@ -792,6 +870,7 @@ def find_slots(
     if variant is None or not variant.active:
         raise NotAvailable("Unknown service")
     branch_price(session, branch_id, variant)  # refuses services the branch does not offer
+    check_guest_count(variant.service, len(wishes), booking_type)  # a wrong ask is no slot
     step = timedelta(minutes=step_min)
     epoch = datetime(2000, 1, 1, tzinfo=after.tzinfo)
     t = epoch + -((epoch - after) // step) * step  # ceil to the step
@@ -799,7 +878,14 @@ def find_slots(
     out: list[Slot] = []
     while t + duration <= until and len(out) < limit:
         try:
-            out.append(Slot(t, pick_pairs(session, branch_id, variant_id, t, wishes)))
+            out.append(
+                Slot(
+                    t,
+                    pick_pairs(
+                        session, branch_id, variant_id, t, wishes, booking_type=booking_type
+                    ),
+                )
+            )
         except NotAvailable:
             pass
         t += step
@@ -853,8 +939,8 @@ def reschedule(
     variant = session.get(ServiceVariant, variant_id or old_variant.id)
     if variant is None or not variant.active:
         raise NotAvailable("Unknown service")
-    if variant.service.guest_count != old_variant.service.guest_count:
-        raise ValueError("Change a couples booking only to another couples service")
+    # The booking keeps its type: a couple stays side by side, a group stays a group.
+    check_guest_count(variant.service, len(items), booking.booking_type)
     current = [Pair(i.therapist_id, i.bed_id, i.bed.room_id) for i in items]
     if wishes is None:
         wishes = [GuestWish() for _ in items]
@@ -887,7 +973,13 @@ def reschedule(
     try:
         with without_booking(session, booking) as handle:
             pairs = pick_pairs(
-                session, booking.branch_id, variant.id, starts_at, wishes, prefer=current
+                session,
+                booking.branch_id,
+                variant.id,
+                starts_at,
+                wishes,
+                prefer=current,
+                booking_type=booking.booking_type,
             )
             for item, pair, status, wish, (price, at_member) in zip(
                 items, pairs, handle["statuses"], wishes, charges, strict=True
@@ -949,7 +1041,9 @@ def resolve_conflict(
         raise ValueError("This booking has no clash to fix")
     items = list(booking.items)
     variant = session.get(ServiceVariant, items[0].service_variant_id)
-    pairs = pick_pairs(session, booking.branch_id, variant.id, starts_at, wishes)
+    pairs = pick_pairs(
+        session, booking.branch_id, variant.id, starts_at, wishes, booking_type=booking.booking_type
+    )
     w = window_for(variant, variant.service, starts_at)
     to = (booking.attributes or {}).get("intended_status") or BookingStatus.booked
     before = {

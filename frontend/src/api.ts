@@ -381,6 +381,10 @@ export interface Slot {
   pairs: PairRef[]
 }
 
+/** single: one guest. couple: two guests side by side in a couples room or a joined linked
+ *  pair. group: 2 to 12 guests, each with their own therapist and bed, in any rooms. */
+export type BookingType = 'single' | 'couple' | 'group'
+
 export interface GuestWish {
   therapist_id?: string | null
   preferred_gender?: PreferredGender | null
@@ -431,6 +435,8 @@ export interface Booking {
   service_name: string
   variant_id: string
   variant_label: string
+  /** Missing on a booking saved on this computer before booking types existed. */
+  booking_type?: BookingType
   guest_count: number
   starts_at: string
   ends_at: string
@@ -498,6 +504,8 @@ export interface BoardItem extends Span {
   therapist_requested: boolean
   preferred_gender: PreferredGender | null
   guest_count: number
+  booking_type?: BookingType
+  /** A couple booking: its rooms are joined for it. */
   couples: boolean
   has_notes: boolean
   /** Booked or changed on this computer and not sent to the server yet. */

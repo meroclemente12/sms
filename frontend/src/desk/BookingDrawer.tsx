@@ -93,6 +93,8 @@ export default function BookingDrawer({
             <dt>Service</dt>
             <dd>
               {b.service_name} · {b.variant_label}
+              {b.booking_type === 'couple' && <span className="tag">Couple</span>}
+              {b.booking_type !== 'couple' && b.guest_count > 1 && <span className="tag">Group of {b.guest_count}</span>}
             </dd>
             {b.items.map((i, n) => (
               <div key={i.id} className="facts-row">
@@ -344,6 +346,7 @@ function MoveForm({
         variantId={variantId}
         day={day}
         guests={guests}
+        bookingType={booking.booking_type}
         excludeBookingId={booking.id}
         value={slot}
         onChange={setSlot}

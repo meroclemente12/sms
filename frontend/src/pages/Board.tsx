@@ -529,9 +529,9 @@ export default function Board() {
                     key={`joined-${it.booking_id}`}
                     className="time-block joined-hold"
                     style={{ top: y(it.starts_at), height: y(it.blocked_until) - y(it.starts_at) }}
-                    title="This room is joined with its linked room for a couples booking"
+                    title="This room is joined with its linked room for a couple booking"
                   >
-                    Joined for {it.client_name}&apos;s couples booking
+                    Joined for {it.client_name}&apos;s couple booking
                   </div>
                 ))}
                 {board.items
@@ -622,7 +622,7 @@ function BookingBlock({
   onDragStart: (e: DragEvent<HTMLButtonElement>, item: BoardItem) => void
   onDragEnd: () => void
 }) {
-  // Couples and group bookings move from the details panel so every guest stays together.
+  // Couple and group bookings move from the details panel so every guest stays together.
   const draggable = (item.status === 'booked' || item.status === 'confirmed') && item.guest_count === 1
   const who = item.guest_name ? `${item.guest_name} (with ${item.client_name})` : item.client_name
   return (
@@ -639,7 +639,7 @@ function BookingBlock({
         <span className="b-line">
           <strong>{who}</strong>
           {item.couples ? (
-            <span className="tag">couples</span>
+            <span className="tag">couple</span>
           ) : (
             item.guest_count > 1 && <span className="tag">group of {item.guest_count}</span>
           )}

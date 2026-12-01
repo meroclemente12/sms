@@ -26,6 +26,7 @@ from app.models import (
     BookingEvent,
     BookingItem,
     BookingStatus,
+    BookingType,
     Branch,
     Client,
     Room,
@@ -57,6 +58,12 @@ from app.scheduling import (
 router = APIRouter(tags=["bookings"])
 
 Gender = Literal["female", "male"]
+Kind = Literal["single", "couple", "group"]
+KIND_HELP = (
+    "single: one guest. couple: two guests in one couples room or a joined linked pair. "
+    "group: 2 to 12 guests, each with their own therapist and bed. Left out: worked out "
+    "from the guests and service"
+)
 
 
 class PairOut(BaseModel):
@@ -117,6 +124,7 @@ class SlotsIn(BaseModel):
         default=None, description="Treat this booking's own slots as free (when moving it)"
     )
     limit: int = Field(default=12, ge=1, le=60)
+    booking_type: Kind | None = Field(default=None, description=KIND_HELP)
 
 
 class SlotOut(BaseModel):
@@ -145,7 +153,14 @@ def slots(ctx: StaffSession, branch_id: uuid.UUID, body: SlotsIn) -> list[SlotOu
 
     def search():
         return find_slots(
-            db, branch_id, body.variant_id, wishes, after=after, until=closes, limit=body.limit
+            db,
+            branch_id,
+            body.variant_id,
+            wishes,
+            after=after,
+            until=closes,
+            limit=body.limit,
+            booking_type=body.booking_type,
         )
 
     try:
@@ -183,6 +198,7 @@ class BookingIn(BaseModel):
     guests: list[GuestIn] = Field(min_length=1, max_length=MAX_GROUP)
     notes: str | None = None
     check_in_now: bool = False
+    booking_type: Kind | None = Field(default=None, description=KIND_HELP)
 
 
 class ItemOut(BaseModel):
@@ -238,6 +254,7 @@ class BookingOut(BaseModel):
     service_name: str
     variant_id: uuid.UUID
     variant_label: str
+    booking_type: Kind
     guest_count: int
     starts_at: datetime
     ends_at: datetime
@@ -314,6 +331,7 @@ def _out(db: Session, b: Booking, *, with_events: bool = False) -> BookingOut:
         service_name=variant.service.name,
         variant_id=variant.id,
         variant_label=variant.label,
+        booking_type=b.booking_type,
         guest_count=len(items),
         starts_at=items[0].starts_at,
         ends_at=items[0].ends_at,
@@ -373,7 +391,12 @@ def post_booking(ctx: DeskSession, body: BookingIn) -> BookingOut:
     _check_refs(db, body.client_id, body.channel_id)
     try:
         pairs = pick_pairs(
-            db, body.branch_id, body.variant_id, body.starts_at, [g.wish() for g in body.guests]
+            db,
+            body.branch_id,
+            body.variant_id,
+            body.starts_at,
+            [g.wish() for g in body.guests],
+            booking_type=body.booking_type,
         )
         booking = create_booking(
             db,
@@ -397,6 +420,7 @@ def post_booking(ctx: DeskSession, body: BookingIn) -> BookingOut:
             notes=body.notes,
             status=BookingStatus.checked_in if body.check_in_now else BookingStatus.booked,
             booking_id=body.id,
+            booking_type=body.booking_type,
         )
     except SlotTaken as e:
         raise HTTPException(409, str(e)) from e
@@ -462,7 +486,7 @@ class RescheduleIn(BaseModel):
 
 @router.post("/bookings/{booking_id}/reschedule", response_model=BookingOut)
 def post_reschedule(ctx: DeskSession, booking_id: uuid.UUID, body: RescheduleIn) -> BookingOut:
-    """Move a booking. Both guests of a couples booking move together."""
+    """Move a booking. Every guest moves together; a couple stays in couple space."""
     db, staff = ctx
     booking = _booking(db, staff, booking_id)
     try:
@@ -602,7 +626,8 @@ class BoardItem(BaseModel):
     therapist_requested: bool
     preferred_gender: str | None
     guest_count: int = Field(description="Guests in the whole booking")
-    couples: bool
+    booking_type: Kind
+    couples: bool = Field(description="A couple booking: its rooms are joined for it")
     has_notes: bool
 
 
@@ -730,7 +755,8 @@ def board(
             therapist_requested=i.therapist_requested,
             preferred_gender=i.preferred_gender,
             guest_count=sizes.get(b.id, 1),
-            couples=svc.guest_count == 2,
+            booking_type=b.booking_type,
+            couples=b.booking_type == BookingType.couple,
             has_notes=bool(b.notes),
         )
         for i, b, client_name, svc, v, channel_name in rows

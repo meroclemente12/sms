@@ -3,13 +3,13 @@
 // saved on this computer, shown at once, and sent later in order.
 
 import { api, isMember, OfflineError, priceAt } from '../api'
-import type { Booking, BookingStatus, Client, GuestWish, PaymentLineIn, PreferredGender } from '../api'
+import type { Booking, BookingStatus, BookingType, Client, GuestWish, PairRef, PaymentLineIn, PreferredGender } from '../api'
 import { businessDayOf } from '../time'
 import { activeOps, enqueue, hasWaiting, newId } from './outbox'
 import { bookingFromView, overlayBooking } from './overlay'
 import { getPack } from './pack'
 import { boardsAround } from './local'
-import { NotAvailable, pickPairs, timesFor } from './scheduler'
+import { bookingTypeFor, NotAvailable, pickPairs, timesFor } from './scheduler'
 import { isOffline } from './status'
 import type { GuestView, OfflinePack, OpKind, OpView } from './types'
 
@@ -77,7 +77,8 @@ export function addClient(json: { name: string; mobile: string | null; email: st
 // --- Bookings ----------------------------------------------------------------------------
 
 /** Each guest's price, as the server works it out: members pay the member price (see
- * app.scheduling.guest_charges). */
+ * app.scheduling.guest_charges). `couples`: a couples service, whose one price covers both
+ * guests (a couple booked on a one-guest service pays per guest). */
 function guestPrices(
   pack: OfflinePack,
   variantId: string,
@@ -152,6 +153,7 @@ export interface NewBookingIn {
   }[]
   notes: string | null
   check_in_now: boolean
+  booking_type: BookingType
 }
 
 export function createBooking(json: NewBookingIn, client: Client): Promise<Booking> {
@@ -162,6 +164,7 @@ export function createBooking(json: NewBookingIn, client: Client): Promise<Booki
       const pack = await needPack(json.branch_id)
       const t = timesFor(pack, json.variant_id, json.starts_at)
       const couples = t.service.guest_count === 2
+      const kind = bookingTypeFor(t.service, json.guests.length, json.booking_type)
       const view: OpView = {
         label: `${json.check_in_now ? 'Walk-in' : 'Booking'} for ${client.name}`,
         client: {
@@ -177,7 +180,8 @@ export function createBooking(json: NewBookingIn, client: Client): Promise<Booki
         service_id: t.service.id,
         service_name: t.service.name,
         variant_label: t.variant.label,
-        couples,
+        booking_type: kind,
+        couples: kind === 'couple',
         starts_at: json.starts_at,
         ends_at: t.ends_at,
         blocked_from: t.blocked_from,
@@ -223,11 +227,19 @@ export function setBookingStatus(
 }
 
 /** Free therapist and bed per guest at a time, from this computer's copy (offline). */
-export async function pickOffline(branchId: string, variantId: string, startsAt: string, wishes: GuestWish[], excludeBookingId?: string) {
+export async function pickOffline(
+  branchId: string,
+  variantId: string,
+  startsAt: string,
+  wishes: GuestWish[],
+  excludeBookingId?: string,
+  bookingType?: BookingType | null,
+  prefer?: PairRef[],
+) {
   const pack = await needPack(branchId)
   const day = businessDayOf(startsAt, pack.branch.timezone, pack.branch.day_starts_at)
   try {
-    return pickPairs({ pack, boards: await boardsAround(branchId, day), excludeBookingId }, variantId, Date.parse(startsAt), wishes)
+    return pickPairs({ pack, boards: await boardsAround(branchId, day), excludeBookingId }, variantId, Date.parse(startsAt), wishes, bookingType, prefer)
   } catch (e) {
     if (e instanceof NotAvailable) throw new Error(e.message)
     throw e
@@ -249,8 +261,10 @@ export function moveBooking(
         bed_id: json.guests[i]?.bed_id ?? null,
         preferred_gender: json.guests[i]?.therapist_id ? null : it.preferred_gender,
       }))
-      const pairs = await pickOffline(booking.branch_id, variantId, json.starts_at, wishes, booking.id)
+      const current = booking.items.map((i) => ({ therapist_id: i.therapist_id, bed_id: i.bed_id, room_id: i.room_id }))
+      const pairs = await pickOffline(booking.branch_id, variantId, json.starts_at, wishes, booking.id, booking.booking_type, current)
       const t = timesFor(pack, variantId, json.starts_at)
+      const kind = bookingTypeFor(t.service, booking.items.length, booking.booking_type)
       const prices =
         variantId === booking.variant_id
           ? booking.items.map((i) => i.price)
@@ -269,7 +283,8 @@ export function moveBooking(
         service_id: booking.service_id,
         service_name: booking.service_name,
         variant_label: t.variant.label,
-        couples: t.service.guest_count === 2,
+        booking_type: kind,
+        couples: kind === 'couple',
         starts_at: json.starts_at,
         ends_at: t.ends_at,
         blocked_from: t.blocked_from,
