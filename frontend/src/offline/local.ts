@@ -8,6 +8,7 @@ import { activeOps } from './outbox'
 import { overlay, overlayBooking, clientMatches } from './overlay'
 import { getPack } from './pack'
 import { findSlots } from './scheduler'
+import { MIXED_OFFLINE, mixed } from './mixed'
 import type { Ctx } from './scheduler'
 
 const BOARD = /^\/branches\/([^/]+)\/board\?date=([\d-]+)&include_cancelled=(true|false)$/
@@ -103,6 +104,7 @@ export async function localPost(path: string, json: unknown): Promise<unknown> {
   if (slots) {
     const branchId = slots[1]
     const body = json as SlotsBody
+    if (mixed(body.variant_id, body.guests)) throw new Error(MIXED_OFFLINE)
     const pack = await getPack(branchId)
     if (!pack) return undefined
     const tz = pack.branch.timezone

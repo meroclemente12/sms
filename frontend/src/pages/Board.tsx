@@ -321,9 +321,17 @@ export default function Board() {
     const sameLane = view === 'therapists' ? d.item.therapist_id === lane.id : d.item.bed_id === lane.id
     if (sameLane && Date.parse(startsAt) === Date.parse(d.item.starts_at)) return
     const guest = view === 'therapists' ? { therapist_id: lane.id } : { bed_id: lane.id, therapist_id: d.item.therapist_id }
-    const ok = await move.run(async () =>
-      moveBooking(await api<Booking>(`/bookings/${d.item.booking_id}`), { starts_at: startsAt, guests: [guest] }),
-    )
+    const ok = await move.run(async () => {
+      const b = await api<Booking>(`/bookings/${d.item.booking_id}`)
+      // The dragged guest goes where it was dropped; the others move with the booking
+      // (keeping their therapist and bed when still free), each keeping their own start.
+      const idx = Math.max(0, b.items.findIndex((it) => it.id === d.item.id))
+      const offset = Date.parse(b.items[idx].starts_at) - Date.parse(b.starts_at)
+      return moveBooking(b, {
+        starts_at: new Date(Date.parse(startsAt) - offset).toISOString(),
+        guests: b.items.map((_, i) => (i === idx ? guest : {})),
+      })
+    })
     if (ok) setFlash(`Moved ${d.item.client_name} to ${clockIn(startsAt, tz)} with ${view === 'therapists' ? lane.title : names.therapist(d.item.therapist_id)}`)
     void reload()
   }

@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import uuid
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Literal
@@ -85,6 +86,7 @@ from app.scheduling import (
     SlotTaken,
     create_booking,
     find_slots,
+    layout,
     pick_pairs,
     resolve_conflict,
 )
@@ -754,14 +756,16 @@ class Suggestions(BaseModel):
     nearby: list[SlotOut] = Field(description="The closest free times with the same wishes")
 
 
-def _wishes(b: Booking, *, keep_therapist: bool) -> list[GuestWish]:
+def _wishes(db: Session, b: Booking, *, keep_therapist: bool) -> list[GuestWish]:
+    """Each guest's wishes, with their own service, start offset and add-on time."""
+    _, lay = layout(db, list(b.items))
     return [
-        GuestWish(
-            i.therapist_id if keep_therapist and i.therapist_requested else None,
-            i.preferred_gender,
-            None,
+        replace(
+            g,
+            therapist_id=i.therapist_id if keep_therapist and i.therapist_requested else None,
+            gender=i.preferred_gender,
         )
-        for i in sorted(b.items, key=lambda i: (i.bed.label, str(i.id)))
+        for i, g in zip(b.items, lay, strict=True)
     ]
 
 
@@ -772,8 +776,8 @@ def suggestions(ctx: DeskSession, booking_id: uuid.UUID) -> Suggestions:
     b = _booking(db, staff, booking_id)
     if b.status != BookingStatus.conflict:
         raise HTTPException(409, "This booking has no clash to fix")
-    items = sorted(b.items, key=lambda i: (i.bed.label, str(i.id)))
-    start = items[0].starts_at
+    items = list(b.items)
+    start = min(i.starts_at for i in items)
     variant_id = items[0].service_variant_id
     requested = any(i.therapist_requested for i in items)
 
@@ -786,7 +790,7 @@ def suggestions(ctx: DeskSession, booking_id: uuid.UUID) -> Suggestions:
                 b.branch_id,
                 variant_id,
                 start,
-                _wishes(b, keep_therapist=keep),
+                _wishes(db, b, keep_therapist=keep),
                 booking_type=b.booking_type,
             )
         except (NotAvailable, ValueError):
@@ -808,7 +812,7 @@ def suggestions(ctx: DeskSession, booking_id: uuid.UUID) -> Suggestions:
             db,
             b.branch_id,
             variant_id,
-            _wishes(b, keep_therapist=True),
+            _wishes(db, b, keep_therapist=True),
             after=earliest,
             until=closes,
             limit=60,

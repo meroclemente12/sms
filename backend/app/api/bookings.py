@@ -111,9 +111,22 @@ class WishIn(BaseModel):
     preferred_gender: Gender | None = None
     bed_id: uuid.UUID | None = None
     room_id: uuid.UUID | None = Field(default=None, description="Any free bed in this room")
+    variant_id: uuid.UUID | None = Field(
+        default=None, description="This guest's own service option (default: the booking's)"
+    )
+    offset_min: int = Field(
+        default=0, ge=0, le=720, description="Starts this many minutes after the booking"
+    )
 
     def wish(self) -> GuestWish:
-        return GuestWish(self.therapist_id, self.preferred_gender, self.bed_id, self.room_id)
+        return GuestWish(
+            self.therapist_id,
+            self.preferred_gender,
+            self.bed_id,
+            self.room_id,
+            variant_id=self.variant_id,
+            offset_min=self.offset_min,
+        )
 
 
 class SlotsIn(BaseModel):
@@ -204,6 +217,10 @@ class BookingIn(BaseModel):
 
 class ItemOut(BaseModel):
     id: uuid.UUID
+    service_id: uuid.UUID
+    service_name: str
+    variant_id: uuid.UUID
+    variant_label: str
     therapist_id: uuid.UUID
     therapist_name: str
     bed_id: uuid.UUID
@@ -251,10 +268,10 @@ class BookingOut(BaseModel):
     client: ClientRef
     channel_id: uuid.UUID
     channel_name: str
-    service_id: uuid.UUID
-    service_name: str
-    variant_id: uuid.UUID
-    variant_label: str
+    service_id: uuid.UUID = Field(description="The first guest's service")
+    service_name: str = Field(description="Every guest's service, e.g. 'Swedish, Hilot'")
+    variant_id: uuid.UUID = Field(description="The first guest's option")
+    variant_label: str = Field(description="The option's label, or '' when guests differ")
     booking_type: Kind
     guest_count: int
     starts_at: datetime
@@ -272,8 +289,10 @@ class BookingOut(BaseModel):
 
 
 def _out(db: Session, b: Booking, *, with_events: bool = False) -> BookingOut:
-    items = sorted(b.items, key=lambda i: (i.bed.label, str(i.id)))
-    variant = db.get(ServiceVariant, items[0].service_variant_id)
+    items = list(b.items)
+    variants = {i.service_variant_id: db.get(ServiceVariant, i.service_variant_id) for i in items}
+    variant = variants[items[0].service_variant_id]
+    names = list(dict.fromkeys(v.service.name for v in variants.values()))
     client = db.get(Client, b.client_id)
     channel = db.get(BookingChannel, b.channel_id)
     therapists = {
@@ -329,13 +348,13 @@ def _out(db: Session, b: Booking, *, with_events: bool = False) -> BookingOut:
         channel_id=channel.id,
         channel_name=channel.name,
         service_id=variant.service_id,
-        service_name=variant.service.name,
+        service_name=", ".join(names),
         variant_id=variant.id,
-        variant_label=variant.label,
+        variant_label=variant.label if len(variants) == 1 else "",
         booking_type=b.booking_type,
         guest_count=len(items),
-        starts_at=items[0].starts_at,
-        ends_at=items[0].ends_at,
+        starts_at=min(i.starts_at for i in items),
+        ends_at=max(i.ends_at for i in items),
         subtotal=subtotal,
         discount=discount,
         total=subtotal - (discount.amount if discount else 0),
@@ -346,6 +365,10 @@ def _out(db: Session, b: Booking, *, with_events: bool = False) -> BookingOut:
         items=[
             ItemOut(
                 id=i.id,
+                service_id=variants[i.service_variant_id].service_id,
+                service_name=variants[i.service_variant_id].service.name,
+                variant_id=i.service_variant_id,
+                variant_label=variants[i.service_variant_id].label,
                 therapist_id=i.therapist_id,
                 therapist_name=therapists.get(i.therapist_id, "?"),
                 bed_id=i.bed_id,
@@ -414,6 +437,8 @@ def post_booking(ctx: DeskSession, body: BookingIn) -> BookingOut:
                     guest_name=g.guest_name,
                     therapist_requested=g.therapist_requested,
                     preferred_gender=g.preferred_gender,
+                    variant_id=g.variant_id,
+                    offset_min=g.offset_min,
                 )
                 for p, g in zip(pairs, body.guests, strict=True)
             ],

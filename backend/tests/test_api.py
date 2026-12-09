@@ -729,6 +729,38 @@ def test_group_booking_with_male_and_female_therapists(world):
     assert too_many.status_code == 422
 
 
+def test_group_guest_with_own_start_time_over_http(world):
+    """A guest of a Multiple booking can start later; the booking shows each guest."""
+    a = world.a
+    h = world.login("desk@banahaw.ph")
+    guests = [{}, {"offset_min": 30, "guest_name": "Lea"}]
+    slots = world.client.post(
+        f"/branches/{a.branch.id}/slots",
+        json={
+            "variant_id": str(a.swedish60.id),
+            "date": "2026-11-02",
+            "guests": guests,
+            "booking_type": "group",
+            "limit": 1,
+        },
+        headers=h,
+    )
+    assert slots.status_code == 200, slots.text
+    (slot,) = slots.json()
+    b = _book(
+        world,
+        h,
+        starts_at=slot["starts_at"],
+        guests=[{**g, **p} for g, p in zip(guests, slot["pairs"], strict=True)],
+        booking_type="group",
+    )
+    first, second = b["items"]
+    assert second["guest_name"] == "Lea"
+    assert second["starts_at"] > first["starts_at"]
+    assert b["ends_at"] == second["ends_at"]
+    assert first["service_name"] == b["service_name"] == "Swedish massage"
+
+
 # --- Clients ---------------------------------------------------------------------------
 
 

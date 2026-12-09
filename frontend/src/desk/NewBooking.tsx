@@ -25,9 +25,23 @@ interface GuestForm {
   name: string
   /** The room the desk picked; empty = any. */
   roomId: string
+  /** This guest's own service option; empty = the booking's. */
+  variantId: string
+  /** Minutes after the booking's start (Multiple only). */
+  offset: number
 }
 
-const NO_GUEST: GuestForm = { therapistId: '', gender: '', name: '', roomId: '' }
+const NO_GUEST: GuestForm = { therapistId: '', gender: '', name: '', roomId: '', variantId: '', offset: 0 }
+
+/** "Starts" choices for a guest of a Multiple booking: with the group, or up to 3 h later. */
+const OFFSETS = [0, 15, 30, 45, 60, 75, 90, 105, 120, 150, 180]
+
+function offsetLabel(m: number): string {
+  if (m === 0) return 'With the group'
+  const h = Math.floor(m / 60)
+  const rest = m % 60
+  return `${h ? `${h} h ` : ''}${rest ? `${rest} min ` : ''}later`
+}
 
 /** Where a couple can go: a couples room, or two linked single rooms joined into one. */
 interface CoupleSpace {
@@ -172,27 +186,32 @@ export default function NewBooking({
   const guestCount = couple ? 2 : group ? size : 1
   const anyCount = Math.max(0, size - males - females)
   const isToday = day === business.today()
+  // Guests of a Couple (not a couples service) or Multiple booking may each have their own service.
+  const perGuest = (couple && !couplesService) || group
+  const priceOf = (variant: string) => setup.data?.prices.find((p) => p.variant_id === variant)
+  const guestVariant = (g: GuestForm | undefined) => (perGuest && g?.variantId && priceOf(g.variantId) ? g.variantId : variantId)
   // Today only therapists the desk has clocked in can take guests.
-  const skilled = useMemo(
-    () =>
-      (setup.data?.therapists ?? []).filter(
-        (t) => t.active && (!service || t.skill_service_ids.includes(service.id)) && (!isToday || t.clocked_in),
-      ),
-    [setup.data, service, isToday],
-  )
+  const skilledFor = useMemo(() => {
+    const all = (setup.data?.therapists ?? []).filter((t) => t.active && (!isToday || t.clocked_in))
+    return (serviceId: string | undefined) => all.filter((t) => !serviceId || t.skill_service_ids.includes(serviceId))
+  }, [setup.data, isToday])
+  const skilled = useMemo(() => skilledFor(service?.id), [skilledFor, service])
   const clockedInCount = (setup.data?.therapists ?? []).filter((t) => t.active && t.clocked_in).length
   const shownGuests = useMemo(
     () =>
       Array.from({ length: guestCount }, (_, i) => {
         const picked = guests[i] ?? NO_GUEST
+        const own = skilledFor(priceOf(guestVariant(picked))?.service_id ?? service?.id)
         // A therapist chosen earlier (or clicked on the board) who can't take this guest is dropped.
-        const g = picked.therapistId && setup.data && !skilled.some((t) => t.id === picked.therapistId) ? { ...picked, therapistId: '' } : picked
+        const g0 = picked.therapistId && setup.data && !own.some((t) => t.id === picked.therapistId) ? { ...picked, therapistId: '' } : picked
+        const g = { ...g0, variantId: perGuest ? g0.variantId : '', offset: group ? g0.offset : 0 }
         if (!group) return g
         // In a group the male / female counts decide each guest's therapist gender.
         const gender: GenderFilter = i < males ? 'male' : i < males + females ? 'female' : ''
         return { ...g, gender }
       }),
-    [guests, guestCount, group, males, females, skilled, setup.data],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [guests, guestCount, group, males, females, skilledFor, setup.data, perGuest, variantId, service],
   )
   const rooms = useMemo(() => setup.data?.rooms ?? [], [setup.data])
   const spaces = useMemo(() => coupleSpaces(rooms), [rooms])
@@ -207,17 +226,27 @@ export default function NewBooking({
           // A bed clicked on the board, unless the desk then picked a room.
           bed_id: i === 0 && bookingType === 'single' && start.bedId && !roomId ? start.bedId : null,
           room_id: roomId,
+          variant_id: g.variantId && g.variantId !== variantId ? g.variantId : null,
+          offset_min: g.offset,
         }
       }),
-    [shownGuests, bookingType, start.bedId, couple, space],
+    [shownGuests, bookingType, start.bedId, couple, space, variantId],
   )
   // Members pay the member price (the client who booked; in a group, their own place).
   const member = isMember(client, day)
   const charge = price ? priceAt(price) : null
   const memberPrice = member && charge?.member != null ? Number(charge.member) : null
   const unitPrice = charge ? Number(charge.price) : 0
-  // A couples service has one price for both; otherwise every guest pays the service price.
-  const total = couplesService ? (memberPrice ?? unitPrice) : (memberPrice ?? unitPrice) + unitPrice * (guestCount - 1)
+  // A couples service has one price for both; otherwise every guest pays their service's price
+  // (the client who booked pays the member price when there is one).
+  const total = couplesService
+    ? (memberPrice ?? unitPrice)
+    : shownGuests.reduce((sum, g, i) => {
+        const p = priceOf(guestVariant(g))
+        if (!p) return sum
+        const c = priceAt(p)
+        return sum + Number(i === 0 && member && c.member != null ? c.member : c.price)
+      }, 0)
 
   function chooseType(t: BookingType) {
     setChosenType(t)
@@ -270,6 +299,7 @@ export default function NewBooking({
       .sort(([a], [b]) => (a === '') !== (b === '') ? (a === '' ? 1 : -1) : a.localeCompare(b))
       .map(([category, options]) => [category || UNCATEGORISED, options] as const)
   }, [setup.data])
+  const guestCountOf = (serviceId: string) => setup.data?.services.find((x) => x.id === serviceId)?.guest_count ?? 1
   const descriptions = useMemo(
     () => new Map((setup.data?.services ?? []).map((s) => [s.id, s.description ?? ''])),
     [setup.data],
@@ -296,6 +326,8 @@ export default function NewBooking({
             preferred_gender: shownGuests[i].gender || null,
             guest_name: i > 0 ? shownGuests[i].name || null : null,
             guest_client_id: i === 0 ? client.id : null,
+            variant_id: wishes[i].variant_id ?? null,
+            offset_min: wishes[i].offset_min ?? 0,
           })),
           notes: notes.trim() || null,
           check_in_now: start.walkIn,
@@ -436,7 +468,8 @@ export default function NewBooking({
               </p>
             )}
             {shownGuests.map((g, i) => {
-              const choices = skilled.filter((t) => !g.gender || t.gender === g.gender || t.id === g.therapistId)
+              const own = skilledFor(priceOf(guestVariant(g))?.service_id ?? service?.id)
+              const choices = own.filter((t) => !g.gender || t.gender === g.gender || t.id === g.therapistId)
               return (
                 <div className="guest-row" key={i}>
                   {guestCount > 1 && (
@@ -449,6 +482,47 @@ export default function NewBooking({
                   {i > 0 && (
                     <Field label="Guest name">
                       <input value={g.name} onChange={(e) => setGuest(i, { name: e.target.value })} placeholder="Optional" />
+                    </Field>
+                  )}
+                  {i > 0 && perGuest && price && (
+                    <Field label="Service">
+                      <select
+                        value={g.variantId}
+                        onChange={(e) => {
+                          setGuest(i, { variantId: e.target.value })
+                          setSlot(null)
+                        }}
+                      >
+                        <option value="">Same: {price.service_name} · {price.variant_label}</option>
+                        {menu.map(([category, options]) => (
+                          <optgroup key={category} label={category}>
+                            {options
+                              .filter((p) => p.variant_id !== variantId && guestCountOf(p.service_id) === 1)
+                              .map((p) => (
+                                <option key={p.variant_id} value={p.variant_id}>
+                                  {p.service_name} · {p.variant_label} · {peso(priceAt(p).price)}
+                                </option>
+                              ))}
+                          </optgroup>
+                        ))}
+                      </select>
+                    </Field>
+                  )}
+                  {i > 0 && group && (
+                    <Field label="Starts">
+                      <select
+                        value={g.offset}
+                        onChange={(e) => {
+                          setGuest(i, { offset: Number(e.target.value) })
+                          setSlot(null)
+                        }}
+                      >
+                        {OFFSETS.map((m) => (
+                          <option key={m} value={m}>
+                            {offsetLabel(m)}
+                          </option>
+                        ))}
+                      </select>
                     </Field>
                   )}
                   {!group && <GenderChoice label="Therapist gender" value={g.gender} onChange={(gender) => chooseGender(i, gender)} />}
