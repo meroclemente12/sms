@@ -211,7 +211,7 @@ export function createBooking(json: NewBookingIn, client: Client): Promise<Booki
 export function setBookingStatus(
   booking: Booking,
   to: BookingStatus,
-  body: { reason?: string | null; payments?: PaymentLineIn[] } = {},
+  body: { reason?: string | null; payments?: PaymentLineIn[]; deposit?: 'refund' | 'keep' } = {},
 ): Promise<Booking> {
   return write(
     () => api<Booking>(`/bookings/${booking.id}/status/${to}`, { method: 'POST', json: body }),

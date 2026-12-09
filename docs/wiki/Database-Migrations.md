@@ -37,6 +37,7 @@ backup prints the restored `alembic_version`, see [[Deployment]].
 | 0018 | `0018_item_position.py` | `booking_items.position` (guest order); existing items numbered by bed label |
 | 0019 | `0019_addons.py` | `addons`, `branch_addon_prices`, `booking_item_addons` (see [[Add-ons]]) |
 | 0020 | `0020_service_to_be_chosen.py` | `services.placeholder` + one "Service to be chosen" service (60/90/120 min, ₱0) per tenant for time-slot-only reservations |
+| 0021 | `0021_deposits.py` | `payments.deposit`, `refunded_at`, `refunded_by`; `fund_transactions.payment_id` (deposit refunds, see [[Payments and Discounts]]) |
 
 ## Writing a new migration
 

@@ -346,6 +346,12 @@ def void(session: Session, t: FundTransaction, *, user_id: uuid.UUID, reason: st
         r.voided_at = func.now()
         r.voided_by = user_id
         r.void_reason = reason
+        if r.payment_id:
+            # A voided deposit refund: the guest's deposit is held again.
+            paid = session.get(Payment, r.payment_id)
+            if paid is not None:
+                paid.refunded_at = None
+                paid.refunded_by = None
     session.flush()
     for r in rows:
         session.refresh(r)

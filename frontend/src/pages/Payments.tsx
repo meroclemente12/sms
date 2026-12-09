@@ -65,6 +65,7 @@ function Row({ p, tz, onDone }: { p: PaymentRow; tz: string; onDone: () => void 
       <td className="muted small">{p.recorded_by_name ?? '—'}</td>
       <td>
         <PaymentBadge status={p.status} />
+        {p.deposit && <span className={`badge ${p.refunded_at ? 'deposit-refunded' : 'deposit'}`}>{p.refunded_at ? 'Deposit refunded' : 'Deposit'}</span>}
         {p.checked_by_name && p.status !== 'pending' && <div className="muted small">by {p.checked_by_name}</div>}
         {p.check_note && (
           <div className={p.status === 'flagged' ? 'flag-note small' : 'muted small'}>

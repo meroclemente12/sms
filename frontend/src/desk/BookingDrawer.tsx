@@ -302,7 +302,12 @@ export default function BookingDrawer({
             />
           )}
           {mode === 'cancel' && (
-            <CancelForm busy={action.busy} onBack={() => setMode('view')} onCancel={(reason) => void setStatus('cancelled', { reason: reason || null })} />
+            <CancelForm
+              busy={action.busy}
+              deposit={Number(b.deposit_held ?? 0)}
+              onBack={() => setMode('view')}
+              onCancel={(reason, deposit) => void setStatus('cancelled', { reason: reason || null, ...(deposit ? { deposit } : {}) })}
+            />
           )}
           {mode === 'edit' && <EditForm booking={b} onBack={() => setMode('view')} onSaved={updated} />}
           {(mode === 'checkin' || mode === 'swap') && (
@@ -338,15 +343,40 @@ export default function BookingDrawer({
   )
 }
 
-function CancelForm({ busy, onBack, onCancel }: { busy: boolean; onBack: () => void; onCancel: (r: string) => void }) {
+function CancelForm({
+  busy,
+  deposit,
+  onBack,
+  onCancel,
+}: {
+  busy: boolean
+  /** Deposit held on the booking: the desk gives it back or keeps it. */
+  deposit: number
+  onBack: () => void
+  onCancel: (r: string, deposit?: 'refund' | 'keep') => void
+}) {
   const [reason, setReason] = useState('')
+  const [choice, setChoice] = useState<'refund' | 'keep' | null>(null)
   return (
-    <div className="inline-form">
+    <div className="inline-form column">
       <Field label="Reason (optional)">
         <input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Client called to cancel" autoFocus />
       </Field>
+      {deposit > 0 && (
+        <fieldset className="deposit-choice">
+          <legend>Deposit of {peso(String(deposit))}</legend>
+          <label>
+            <input type="radio" name="deposit" checked={choice === 'refund'} onChange={() => setChoice('refund')} /> Refund it to the client
+            <span className="muted small"> (recorded as money out of the account it was paid into)</span>
+          </label>
+          <label>
+            <input type="radio" name="deposit" checked={choice === 'keep'} onChange={() => setChoice('keep')} /> Keep the deposit
+            <span className="muted small"> (stays as income)</span>
+          </label>
+        </fieldset>
+      )}
       <div className="form-actions">
-        <button className="danger solid" disabled={busy} onClick={() => onCancel(reason.trim())}>
+        <button className="danger solid" disabled={busy || (deposit > 0 && !choice)} onClick={() => onCancel(reason.trim(), choice ?? undefined)}>
           Cancel booking
         </button>
         <button onClick={onBack}>Keep it</button>
@@ -706,10 +736,12 @@ function eventText(e: BookingEvent, tz: string, names: Names, items: BookingItem
   if (EVENT_LABEL[e.event_type]) return EVENT_LABEL[e.event_type]
   if (e.event_type === 'addon.added') return `Add-on ${String(p.name)} (${String(p.minutes)} min, ${peso(String(p.price))})`
   if (e.event_type === 'addon.removed') return `Add-on ${String(p.name)} removed`
+  if (e.event_type === 'deposit.refunded') return `Deposit refunded: ${peso(String(p.amount))} ${String(p.method)}`
+  if (e.event_type === 'deposit.kept') return `Deposit of ${peso(String(p.amount))} kept`
   if (e.event_type === 'discount.applied') return `Discount ${String(p.code)}: −${peso(String(p.amount))}`
   if (e.event_type === 'discount.removed') return `Discount ${String(p.code)} removed`
   if (e.event_type.startsWith('payment.')) {
-    const what = PAYMENT_EVENT[e.event_type] ?? 'Payment changed'
+    const what = p.deposit ? 'Deposit taken' : (PAYMENT_EVENT[e.event_type] ?? 'Payment changed')
     let text = `${what}: ${peso(String(p.amount))} ${String(p.method)}`
     if (p.reference) text += ` (ref ${String(p.reference)})`
     if (p.note) text += ` · ${String(p.note)}`

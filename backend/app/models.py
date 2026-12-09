@@ -680,6 +680,11 @@ class Payment(TimestampMixin, Base):
     checked_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
     checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     check_note: Mapped[str | None] = mapped_column(Text)
+    # Taken before the visit (booking still booked or confirmed): off the bill at check-out.
+    deposit: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    # Given back when the booking was cancelled (see FundTransaction.payment_id).
+    refunded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    refunded_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
 
     method: Mapped[PaymentMethod] = relationship()
 
@@ -897,6 +902,10 @@ class FundTransaction(TimestampMixin, Base):
     # A therapist's weekly pay (see app.pay), paid for the week starting pay_week_start.
     therapist_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("therapists.id"))
     pay_week_start: Mapped[date | None] = mapped_column(Date)
+    # A deposit given back to a guest (money out of the account the deposit went into).
+    payment_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("payments.id", ondelete="SET NULL"), index=True
+    )
 
 
 class ScheduleKind(enum.StrEnum):

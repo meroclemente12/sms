@@ -21,6 +21,23 @@ amount, reference. Cash lines start as `not_needed`; cashless lines start as `pe
 A cancelled or no-show booking cannot take a payment. Every change is written to the
 booking's history.
 
+### Deposits
+
+A payment logged while the booking is still `booked` or `confirmed` is a deposit
+(`payments.deposit = true`, migration 0021). It uses the normal endpoint
+(`POST /bookings/{id}/payments`), any payment method, and a cashless deposit goes to
+the accountant's check like any other payment. `BookingOut.deposit_held` is the sum of
+deposits not given back; the check-out screen takes it off the total.
+
+- **No-show:** the deposit is kept. It stays in the account as income and the
+  booking history says "Deposit of ₱… kept".
+- **Cancel:** `POST /bookings/{id}/status/cancelled` must say `"deposit": "refund"` or
+  `"keep"` when a deposit is held (HTTP 422 otherwise). A refund writes one
+  `fund_transactions` row per deposit: money out of the account the deposit was paid
+  into, category "Deposit refund" (made on first use), `payment_id` pointing back at
+  the payment, and sets `payments.refunded_at`. A refunded deposit can't be corrected.
+  Voiding that fund transaction puts the deposit back on hold.
+
 ### The accountant's check
 
 ```mermaid

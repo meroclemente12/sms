@@ -40,7 +40,7 @@ from app.models import (
     User,
 )
 from app.pay import branch_today, clocked_in_today
-from app.payments import PaymentError, record_payment
+from app.payments import PaymentError, held_deposits, record_payment, refund_deposits
 from app.scheduling import (
     MAX_GROUP,
     GuestRequest,
@@ -300,6 +300,9 @@ class BookingOut(BaseModel):
     total: Decimal = Field(description="What the guest pays: subtotal minus the discount")
     notes: str | None
     amount_paid: Decimal | None
+    deposit_held: Decimal = Field(
+        default=Decimal(0), description="Deposits taken before the visit, off the bill"
+    )
     cancel_reason: str | None
     created_at: datetime
     items: list[ItemOut]
@@ -341,7 +344,10 @@ def _out(db: Session, b: Booking, *, with_events: bool = False) -> BookingOut:
     # Bookings checked out before payments were logged only noted the amount.
     paid = (b.attributes or {}).get("amount_paid")
     if payments:
-        paid = sum((p.amount for p in payments), Decimal(0))
+        paid = sum((p.amount for p in payments if p.refunded_at is None), Decimal("0.00"))
+    deposit_held = sum(
+        (p.amount for p in payments if p.deposit and p.refunded_at is None), Decimal("0.00")
+    )
     subtotal = sum((i.price + i.addon_total for i in items), Decimal(0))
     r = redemption_for(db, b.id)
     discount = (
@@ -379,6 +385,7 @@ def _out(db: Session, b: Booking, *, with_events: bool = False) -> BookingOut:
         total=subtotal - (discount.amount if discount else 0),
         notes=b.notes,
         amount_paid=Decimal(paid) if paid is not None else None,
+        deposit_held=deposit_held,
         cancel_reason=(b.attributes or {}).get("cancel_reason"),
         created_at=b.created_at,
         items=[
@@ -576,6 +583,9 @@ class StatusIn(BaseModel):
     payments: list[PaymentIn] = Field(
         default=[], description="Logged at check-out: one line per method (split payments)"
     )
+    deposit: Literal["refund", "keep"] | None = Field(
+        default=None, description="Cancelling a booking with a deposit: give it back or keep it"
+    )
 
 
 @router.post("/bookings/{booking_id}/status/{to}", response_model=BookingOut)
@@ -620,6 +630,16 @@ def change_status(
         note["amount_paid"] = str(body.amount_paid)
     if at is not None:
         note["offline_at"] = at.isoformat()
+    held = (
+        held_deposits(db, booking.id)
+        if to in (BookingStatus.cancelled, BookingStatus.no_show)
+        else []
+    )
+    if held and to == BookingStatus.cancelled and body.deposit is None:
+        total = sum((p.amount for p in held), Decimal(0))
+        raise HTTPException(
+            422, f"This booking has a deposit of ₱{total:,.2f}: choose to refund it or keep it"
+        )
     try:
         transition(db, booking, to, user_id=staff.user.id, note=note)
     except InvalidTransition as e:
@@ -627,6 +647,20 @@ def change_status(
     try:
         for line in body.payments:
             record_payment(db, booking, line.line(), user_id=staff.user.id, recorded_at=at)
+        if held and to == BookingStatus.cancelled and body.deposit == "refund":
+            refund_deposits(db, booking, user_id=staff.user.id, at=at)
+        elif held:
+            # Kept: a no-show, or the desk chose to keep it on a cancel. It stays income.
+            db.add(
+                BookingEvent(
+                    tenant_id=booking.tenant_id,
+                    booking_id=booking.id,
+                    event_type="deposit.kept",
+                    payload={"amount": str(sum((p.amount for p in held), Decimal(0)))},
+                    user_id=staff.user.id,
+                )
+            )
+            db.flush()
     except PaymentError as e:
         # The whole request is one transaction, so the status change is undone too.
         raise HTTPException(422, str(e)) from e

@@ -2413,3 +2413,26 @@ button.att-button.has-files {
 .swap-guest .pair select {
   width: 100%;
 }
+
+/* Deposits taken before the visit. */
+.badge.deposit {
+  background: #e6effa;
+  color: #1f4f8a;
+}
+.badge.deposit-refunded {
+  background: #eee;
+  color: #666;
+}
+.deposit-choice {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 8px 12px 10px;
+}
+.deposit-choice legend {
+  font-weight: 600;
+  padding: 0 4px;
+}

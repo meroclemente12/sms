@@ -86,10 +86,12 @@ export function Checkout({
   const { data, error } = useMethods(booking.branch_id)
   const methods = (data ?? []).filter((m) => m.active)
   const [lines, setLines] = useState<Line[] | null>(null)
-  const current: Line[] = lines ?? (methods.length ? [{ method_id: methods[0].id, amount: String(Number(booking.total)), reference: '' }] : [])
+  const deposit = Number(booking.deposit_held ?? 0)
+  // Deposits taken before the visit are already paid: only the rest is due now.
+  const due = Math.max(Number(booking.total) - deposit, 0)
+  const current: Line[] = lines ?? (methods.length && due > 0 ? [{ method_id: methods[0].id, amount: String(due), reference: '' }] : [])
   const paid = current.reduce((sum, l) => sum + (Number(l.amount) || 0), 0)
-  const due = Number(booking.total)
-  const invalid = current.length === 0 || current.some((l) => !(Number(l.amount) > 0) || missingRef(l, methods))
+  const invalid = (current.length === 0 && due > 0) || current.some((l) => !(Number(l.amount) > 0) || missingRef(l, methods))
 
   function set(i: number, l: Line) {
     const amountChanged = l.amount !== current[i].amount
@@ -146,7 +148,15 @@ export function Checkout({
             {peso(booking.subtotal)} − {peso(booking.discount.amount)} {booking.discount.code} ={' '}
           </>
         )}
-        Total {peso(String(due))} · paid {peso(String(paid))}
+        {deposit > 0 ? (
+          <>
+            Total {peso(booking.total)} − deposit {peso(String(deposit))} = {peso(String(due))} to pay · paying {peso(String(paid))}
+          </>
+        ) : (
+          <>
+            Total {peso(String(due))} · paid {peso(String(paid))}
+          </>
+        )}
         {paid !== due && <strong className="warn"> · {paid < due ? `${peso(String(due - paid))} short` : `${peso(String(paid - due))} over`}</strong>}
       </p>
       <div className="form-actions">
@@ -242,9 +252,11 @@ export function PaymentForm({
   const { busy, error, run } = useAction()
   if (!current) return null
   const invalid = !(Number(current.amount) > 0) || missingRef(current, methods)
+  const deposit = !payment && booking && beforeVisit(booking)
   return (
     <div className="inline-form column">
-      <h3>{payment ? 'Correct this payment' : 'Add a payment'}</h3>
+      <h3>{payment ? 'Correct this payment' : deposit ? 'Take a deposit' : 'Add a payment'}</h3>
+      {deposit && <p className="muted small">It comes off the bill at check-out. Kept if the client does not show up.</p>}
       {payment?.check_note && <p className="flag-note">Accountant: {payment.check_note}</p>}
       <LineFields line={current} methods={methods} onChange={setLine} />
       <div className="form-actions">
@@ -260,7 +272,7 @@ export function PaymentForm({
             })
           }
         >
-          {payment ? 'Save and send for checking' : 'Add payment'}
+          {payment ? 'Save and send for checking' : deposit ? 'Take deposit' : 'Add payment'}
         </button>
         <button onClick={onBack}>Back</button>
       </div>
@@ -269,10 +281,15 @@ export function PaymentForm({
   )
 }
 
+/** A payment now is a deposit: the guest has not checked in yet. */
+function beforeVisit(booking: Booking): boolean {
+  return booking.status === 'booked' || booking.status === 'confirmed'
+}
+
 /** The payments on a booking, as the front desk sees them in the booking panel. */
 export function BookingPayments({ booking, tz, onChanged }: { booking: Booking; tz: string; onChanged: () => void }) {
   const [editing, setEditing] = useState<Payment | 'new' | null>(null)
-  const canAdd = booking.status === 'completed' && !booking.unsynced
+  const canAdd = (booking.status === 'completed' || beforeVisit(booking)) && !booking.unsynced
   if (booking.payments.length === 0 && !canAdd) return null
   return (
     <section className="booking-payments">
@@ -285,6 +302,7 @@ export function BookingPayments({ booking, tz, onChanged }: { booking: Booking; 
               <strong>{peso(p.amount)}</strong> {p.method_name}
               {p.reference && <span className="muted"> · ref {p.reference}</span>}
               <PaymentBadge status={p.status} />
+              {p.deposit && <span className={`badge ${p.refunded_at ? 'deposit-refunded' : 'deposit'}`}>{p.refunded_at ? 'Deposit refunded' : 'Deposit'}</span>}
               <FilesButton
                 ownerType="payment"
                 ownerId={p.id}
@@ -299,7 +317,7 @@ export function BookingPayments({ booking, tz, onChanged }: { booking: Booking; 
               {p.checked_by_name && p.status !== 'pending' && ` · checked by ${p.checked_by_name}`}
             </div>
             {p.status === 'flagged' && p.check_note && <p className="flag-note">Accountant: {p.check_note}</p>}
-            {(p.status === 'flagged' || p.status === 'pending' || p.status === 'not_needed') && editing === null && !booking.unsynced && (
+            {(p.status === 'flagged' || p.status === 'pending' || p.status === 'not_needed') && !p.refunded_at && editing === null && !booking.unsynced && (
               <button className={p.status === 'flagged' ? 'primary small-btn' : 'ghost small-btn'} onClick={() => setEditing(p)}>
                 {p.status === 'flagged' ? 'Fix it' : 'Correct'}
               </button>
@@ -309,7 +327,7 @@ export function BookingPayments({ booking, tz, onChanged }: { booking: Booking; 
       </ul>
       {canAdd && editing === null && (
         <button className="ghost" onClick={() => setEditing('new')}>
-          + Add a payment
+          {beforeVisit(booking) ? '+ Take a deposit' : '+ Add a payment'}
         </button>
       )}
       {editing !== null && (

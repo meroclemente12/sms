@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from decimal import Decimal
 
 from sqlalchemy import func, select
@@ -15,6 +15,11 @@ from app.models import (
     Booking,
     BookingEvent,
     BookingStatus,
+    Branch,
+    Client,
+    FundAccount,
+    FundCategory,
+    FundDirection,
     Payment,
     PaymentKind,
     PaymentMethod,
@@ -91,7 +96,98 @@ def record_payment(
         user_id=user_id,
         recorded_at=recorded_at,
         booking_id=booking.id,
+        deposit=booking.status in BEFORE_VISIT,
     )
+
+
+# A payment taken while the booking is still in one of these is a deposit.
+BEFORE_VISIT = (BookingStatus.booked, BookingStatus.confirmed)
+REFUND_CATEGORY = "Deposit refund"
+
+
+def held_deposits(session: Session, booking_id: uuid.UUID) -> list[Payment]:
+    """Deposits on a booking that were not given back."""
+    return list(
+        session.scalars(
+            select(Payment)
+            .where(
+                Payment.booking_id == booking_id,
+                Payment.deposit.is_(True),
+                Payment.refunded_at.is_(None),
+            )
+            .order_by(Payment.recorded_at, Payment.id)
+        )
+    )
+
+
+def _refund_category(session: Session, tenant_id: uuid.UUID) -> FundCategory:
+    found = session.scalar(
+        select(FundCategory).where(
+            FundCategory.tenant_id == tenant_id,
+            FundCategory.name == REFUND_CATEGORY,
+            FundCategory.direction == FundDirection.money_out,
+        )
+    )
+    if found is None:
+        found = FundCategory(
+            tenant_id=tenant_id,
+            name=REFUND_CATEGORY,
+            direction=FundDirection.money_out,
+            desk_can_use=False,
+            sort_order=90,
+        )
+        session.add(found)
+        session.flush()
+    elif not found.active:
+        found.active = True
+    return found
+
+
+def refund_deposits(
+    session: Session, booking: Booking, *, user_id: uuid.UUID | None, at: datetime | None = None
+) -> list[Payment]:
+    """Give back a cancelled booking's deposits: each one is money out of the account it
+    went into, in the "Deposit refund" category, and the payment is marked refunded."""
+    from app.business_day import business_date
+    from app.funds import FundError, record
+
+    held = held_deposits(session, booking.id)
+    if not held:
+        return []
+    category = _refund_category(session, booking.tenant_id)
+    moment = at or datetime.now(UTC)
+    day = business_date(session.get(Branch, booking.branch_id), moment)
+    found = session.get(Client, booking.client_id)
+    client = found.name if found else "guest"
+    for p in held:
+        account = session.get(FundAccount, p.method.account_id) if p.method.account_id else None
+        if account is None:
+            raise PaymentError(
+                f"{p.method.name} has no account, so the refund cannot be recorded. "
+                "An admin can link it in Setup › Accounts."
+            )
+        try:
+            record(
+                session,
+                account=account,
+                direction=FundDirection.money_out,
+                amount=p.amount,
+                day=day,
+                branch_id=booking.branch_id,
+                category=category,
+                description=f"Deposit refund · {client}",
+                reference=p.reference,
+                user_id=user_id,
+                links={"payment_id": p.id},
+            )
+        except FundError as e:
+            raise PaymentError(str(e)) from e
+        p.refunded_at = moment
+        p.refunded_by = user_id
+        session.flush()
+        _event(session, p, "deposit.refunded", user_id)
+    session.flush()
+    return held
 
 
 def new_payment(
@@ -104,6 +200,7 @@ def new_payment(
     recorded_at: datetime | None = None,
     booking_id: uuid.UUID | None = None,
     membership_sale_id: uuid.UUID | None = None,
+    deposit: bool = False,
 ) -> Payment:
     """Log a payment for a booking or a membership sale (exactly one)."""
     method = _checked_line(session, branch_id, line)
@@ -122,13 +219,14 @@ def new_payment(
         reference=(line.reference or None),
         status=_initial_status(method),
         recorded_by=user_id,
+        deposit=deposit,
     )
     if recorded_at is not None:
         payment.recorded_at = recorded_at
     payment.method = method
     session.add(payment)
     session.flush()
-    _event(session, payment, "payment.recorded", user_id)
+    _event(session, payment, "payment.recorded", user_id, **({"deposit": True} if deposit else {}))
     session.flush()
     return payment
 
@@ -140,6 +238,8 @@ def correct_payment(
     the queue to be checked again. A verified payment is locked."""
     if payment.status == PaymentStatus.verified:
         raise PaymentError("This payment was already verified. Ask the accountant to reopen it.")
+    if payment.refunded_at is not None:
+        raise PaymentError("This deposit was refunded, so it cannot be changed")
     method = _checked_line(session, payment.branch_id, line)
     payment.method_id = method.id
     payment.method = method

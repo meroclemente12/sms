@@ -160,6 +160,8 @@ class PaymentOut(BaseModel):
     checked_by_name: str | None
     checked_at: datetime | None
     check_note: str | None
+    deposit: bool = Field(default=False, description="Taken before the visit")
+    refunded_at: datetime | None = Field(default=None, description="Deposit given back")
     # Photos / PDFs attached (receipt, screenshot of the transfer).
     attachments: int = 0
 
@@ -199,6 +201,8 @@ def _fields(p: Payment, m: PaymentMethod, recorder: str | None, checker: str | N
         checked_by_name=checker,
         checked_at=p.checked_at,
         check_note=p.check_note,
+        deposit=p.deposit,
+        refunded_at=p.refunded_at,
     )
 
 

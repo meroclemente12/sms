@@ -501,6 +501,8 @@ export interface Booking {
   total: string
   notes: string | null
   amount_paid: string | null
+  /** Deposits taken before the visit and not given back. */
+  deposit_held?: string
   cancel_reason: string | null
   created_at: string
   items: BookingItem[]
@@ -666,6 +668,10 @@ export interface Payment {
   checked_by_name: string | null
   checked_at: string | null
   check_note: string | null
+  /** Taken before the visit: comes off the bill at check-out. */
+  deposit?: boolean
+  /** A deposit given back when the booking was cancelled. */
+  refunded_at?: string | null
   /** Photos / PDFs attached. */
   attachments: number
 }
