@@ -259,6 +259,7 @@ export function moveBooking(
       const wishes = booking.items.map((it, i) => ({
         therapist_id: json.guests[i]?.therapist_id ?? null,
         bed_id: json.guests[i]?.bed_id ?? null,
+        room_id: json.guests[i]?.room_id ?? null,
         preferred_gender: json.guests[i]?.therapist_id ? null : it.preferred_gender,
       }))
       const current = booking.items.map((i) => ({ therapist_id: i.therapist_id, bed_id: i.bed_id, room_id: i.room_id }))

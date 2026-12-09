@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import type { FormEvent } from 'react'
 import { api, isMember, priceAt } from '../api'
-import type { Booking, BookingType, Channel, Client, GuestWish, PreferredGender, Price, Service, Slot, Therapist } from '../api'
+import type { Booking, BookingType, Channel, Client, GuestWish, PreferredGender, Price, Room, Service, Slot, Therapist } from '../api'
 import { Drawer, ErrorNote, Field } from '../components/ui'
 import { useAction, useLoad } from '../components/hooks'
 import { useBusinessDay } from '../auth'
@@ -23,9 +23,33 @@ interface GuestForm {
   therapistId: string
   gender: '' | PreferredGender
   name: string
+  /** The room the desk picked; empty = any. */
+  roomId: string
 }
 
-const NO_GUEST: GuestForm = { therapistId: '', gender: '', name: '' }
+const NO_GUEST: GuestForm = { therapistId: '', gender: '', name: '', roomId: '' }
+
+/** Where a couple can go: a couples room, or two linked single rooms joined into one. */
+interface CoupleSpace {
+  key: string
+  label: string
+  rooms: [string, string]
+}
+
+function coupleSpaces(rooms: Room[]): CoupleSpace[] {
+  const active = rooms.filter((r) => r.active && r.beds.some((b) => b.active))
+  const byId = new Map(active.map((r) => [r.id, r]))
+  const out: CoupleSpace[] = active
+    .filter((r) => r.room_type === 'couples')
+    .map((r) => ({ key: r.id, label: r.name, rooms: [r.id, r.id] }))
+  for (const r of active) {
+    const partner = r.linked_room_id ? byId.get(r.linked_room_id) : undefined
+    if (partner && partner.linked_room_id === r.id && r.name.localeCompare(partner.name) < 0) {
+      out.push({ key: `${r.id}+${partner.id}`, label: `${r.name} + ${partner.name} (joined)`, rooms: [r.id, partner.id] })
+    }
+  }
+  return out
+}
 const MAX_GROUP = 12
 /** Optgroup for services without a category in Setup. */
 const UNCATEGORISED = 'Other services'
@@ -98,13 +122,21 @@ export default function NewBooking({
 }) {
   const setup = useLoad(
     async () => {
-      const [channels, prices, services, therapists] = await Promise.all([
+      const [channels, prices, services, therapists, rooms] = await Promise.all([
         api<Channel[]>('/channels'),
         api<Price[]>(`/branches/${branchId}/prices`),
         api<Service[]>('/services'),
         api<Therapist[]>(`/branches/${branchId}/therapists`),
+        // Offline with no saved copy: no room picker, the system picks the bed.
+        api<Room[]>(`/branches/${branchId}/rooms`).catch(() => [] as Room[]),
       ])
-      return { channels: channels.filter((c) => c.active), prices: prices.filter((p) => p.offered), services, therapists }
+      return {
+        channels: channels.filter((c) => c.active),
+        prices: prices.filter((p) => p.offered),
+        services,
+        therapists,
+        rooms: rooms.filter((r) => r.active && r.beds.some((b) => b.active)),
+      }
     },
     [branchId],
   )
@@ -122,6 +154,8 @@ export default function NewBooking({
   const [males, setMales] = useState(0)
   const [females, setFemales] = useState(0)
   const [slot, setSlot] = useState<Slot | null>(null)
+  // Couple: the couples room or joined pair the desk picked ('' = any).
+  const [spaceKey, setSpaceKey] = useState('')
   const [notes, setNotes] = useState('')
   const { busy, error, run } = useAction()
 
@@ -160,14 +194,22 @@ export default function NewBooking({
       }),
     [guests, guestCount, group, males, females, skilled, setup.data],
   )
+  const rooms = useMemo(() => setup.data?.rooms ?? [], [setup.data])
+  const spaces = useMemo(() => coupleSpaces(rooms), [rooms])
+  const space = couple ? spaces.find((x) => x.key === spaceKey) : undefined
   const wishes: GuestWish[] = useMemo(
     () =>
-      shownGuests.map((g, i) => ({
-        therapist_id: g.therapistId || null,
-        preferred_gender: g.gender || null,
-        bed_id: i === 0 && bookingType === 'single' && start.bedId ? start.bedId : null,
-      })),
-    [shownGuests, bookingType, start.bedId],
+      shownGuests.map((g, i) => {
+        const roomId = couple ? (space?.rooms[i] ?? null) : g.roomId || null
+        return {
+          therapist_id: g.therapistId || null,
+          preferred_gender: g.gender || null,
+          // A bed clicked on the board, unless the desk then picked a room.
+          bed_id: i === 0 && bookingType === 'single' && start.bedId && !roomId ? start.bedId : null,
+          room_id: roomId,
+        }
+      }),
+    [shownGuests, bookingType, start.bedId, couple, space],
   )
   // Members pay the member price (the client who booked; in a group, their own place).
   const member = isMember(client, day)
@@ -364,6 +406,18 @@ export default function NewBooking({
                 )}
               </p>
             )}
+            {couple && spaces.length > 0 && (
+              <Field label="Room">
+                <select value={spaceKey} onChange={(e) => setSpaceKey(e.target.value)}>
+                  <option value="">Any couples room</option>
+                  {spaces.map((x) => (
+                    <option key={x.key} value={x.key}>
+                      {x.label}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+            )}
             {group && (
               <div className="group-size">
                 <Count label="Guests" value={size} max={MAX_GROUP} onChange={changeSize} />
@@ -398,16 +452,31 @@ export default function NewBooking({
                     </Field>
                   )}
                   {!group && <GenderChoice label="Therapist gender" value={g.gender} onChange={(gender) => chooseGender(i, gender)} />}
-                  <Field label="Therapist">
-                    <select value={g.therapistId} onChange={(e) => setGuest(i, { therapistId: e.target.value })}>
-                      <option value="">{g.gender ? `Any ${g.gender} therapist` : 'Any therapist'}</option>
-                      {choices.map((t) => (
-                        <option key={t.id} value={t.id}>
-                          {t.name} ({t.gender === 'female' ? 'F' : t.gender === 'male' ? 'M' : '–'})
-                        </option>
-                      ))}
-                    </select>
-                  </Field>
+                  <>
+                    <Field label="Therapist">
+                      <select value={g.therapistId} onChange={(e) => setGuest(i, { therapistId: e.target.value })}>
+                        <option value="">{g.gender ? `Any ${g.gender} therapist` : 'Any therapist'}</option>
+                        {choices.map((t) => (
+                          <option key={t.id} value={t.id}>
+                            {t.name} ({t.gender === 'female' ? 'F' : t.gender === 'male' ? 'M' : '–'})
+                          </option>
+                        ))}
+                      </select>
+                    </Field>
+                    {!couple && rooms.length > 0 && (
+                      <Field label="Room">
+                        <select value={g.roomId} onChange={(e) => setGuest(i, { roomId: e.target.value })}>
+                          <option value="">{i === 0 && start.bedId && bookingType === 'single' ? `${names.bed(start.bedId)} (clicked)` : 'Any room'}</option>
+                          {rooms.map((r) => (
+                            <option key={r.id} value={r.id}>
+                              {r.name}
+                              {r.room_type === 'couples' ? ' (couples)' : ''}
+                            </option>
+                          ))}
+                        </select>
+                      </Field>
+                    )}
+                  </>
                 </div>
               )
             })}

@@ -110,9 +110,10 @@ class WishIn(BaseModel):
     therapist_id: uuid.UUID | None = None
     preferred_gender: Gender | None = None
     bed_id: uuid.UUID | None = None
+    room_id: uuid.UUID | None = Field(default=None, description="Any free bed in this room")
 
     def wish(self) -> GuestWish:
-        return GuestWish(self.therapist_id, self.preferred_gender, self.bed_id)
+        return GuestWish(self.therapist_id, self.preferred_gender, self.bed_id, self.room_id)
 
 
 class SlotsIn(BaseModel):

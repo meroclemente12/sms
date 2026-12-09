@@ -24,7 +24,15 @@ Code: `backend/app/scheduling.py` (availability engine, create, reschedule),
   Left out (older clients), the type follows the guests and service. A moved booking
   keeps its type rules.
 - Each guest may carry a **wish**: a specific therapist, a preferred gender (`female` or
-  `male`) or a bed.
+  `male`), a room (`room_id`: any free bed in it) or a bed. New Booking has a Room picker
+  per guest (default "Any room"); for a couple it lists couples rooms and joined linked
+  pairs. A chosen room overrides the single-room-first ordering, so a single guest can be
+  put in a couples room on purpose.
+- **Changing therapist or room at check-in**: "Check in" in the booking drawer first
+  shows each guest's therapist and room. Changing them is a `reschedule` at the same start
+  time (unchanged guests keep their bed). If the new therapist differs from a requested
+  one, `therapist_requested` is cleared. "Change therapist or room" does the same without
+  checking in, until the service starts.
 
 ## Hard rules of the availability engine
 
@@ -75,16 +83,22 @@ after midnight (see [[Business Day]]).
 ## The double-booking guard
 
 The engine's checks are only a search. The real guarantee is in the database
-(migration 0001):
+(migrations 0001 and 0017):
 
 ```sql
+-- beds: service time plus buffers (cleanup)
 ALTER TABLE booking_items ADD COLUMN during tstzrange
   GENERATED ALWAYS AS (tstzrange(blocked_from, blocked_until, '[)')) STORED;
-
-ALTER TABLE booking_items ADD CONSTRAINT no_overlap_therapist_id
-  EXCLUDE USING gist (therapist_id WITH =, during WITH &&)
+ALTER TABLE booking_items ADD CONSTRAINT no_overlap_bed_id
+  EXCLUDE USING gist (bed_id WITH =, during WITH &&)
   WHERE (status IN ('booked','confirmed','checked_in','in_service','completed'));
--- and the same for bed_id
+
+-- therapists: service time only (0017)
+ALTER TABLE booking_items ADD COLUMN serving tstzrange
+  GENERATED ALWAYS AS (tstzrange(starts_at, ends_at, '[)')) STORED;
+ALTER TABLE booking_items ADD CONSTRAINT no_overlap_therapist_id
+  EXCLUDE USING gist (therapist_id WITH =, serving WITH &&)
+  WHERE (status IN (...same...));
 ```
 
 If two desks book the same therapist or bed at the same moment, one insert fails with an
@@ -92,13 +106,8 @@ If two desks book the same therapist or bed at the same moment, one insert fails
 into a conflict message ("That therapist or bed was just booked by someone else").
 `btree_gist` is enabled by the migration.
 
-### Known issue
-
-The therapist constraint uses `during`, which includes the bed cleanup buffer, while the
-search checks therapists against service time only. So the search can offer a
-therapist back to back (for example 10:00 right after a 9:00-10:00 service), and the
-insert is then refused. Fixing it needs a migration (a separate therapist range without
-buffers).
+Until 0017 the therapist guard used `during` (cleanup included) while the search did
+not, so a back-to-back therapist could be offered and then refused. That is fixed.
 
 ## Status lifecycle
 

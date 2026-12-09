@@ -389,6 +389,8 @@ export interface GuestWish {
   therapist_id?: string | null
   preferred_gender?: PreferredGender | null
   bed_id?: string | null
+  /** Any free bed in this room. */
+  room_id?: string | null
 }
 
 export interface BookingItem {

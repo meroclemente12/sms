@@ -381,6 +381,7 @@ def find_couples(
     therapist_ids: tuple[uuid.UUID | None, uuid.UUID | None] = (None, None),
     genders: tuple[str | None, str | None] = (None, None),
     bed_ids: tuple[uuid.UUID | None, uuid.UUID | None] = (None, None),
+    room_ids: tuple[uuid.UUID | None, uuid.UUID | None] = (None, None),
     prefer: list[Pair] | None = None,
 ) -> tuple[Pair, Pair]:
     """Two therapists and two beds, same start and end: in one couples room, or else in
@@ -400,12 +401,19 @@ def find_couples(
         for first, second in ((a, b), (b, a)):
             if bed_ids[0] not in (None, first.id) or bed_ids[1] not in (None, second.id):
                 continue
+            if room_ids[0] not in (None, first.room_id) or room_ids[1] not in (
+                None,
+                second.room_id,
+            ):
+                continue
             spaces.append((first, second))
-            if not any(bed_ids):
+            if not any(bed_ids) and not any(room_ids):
                 break  # either way round is the same space
     if not spaces:
         if any(bed_ids):
             raise NotAvailable("Those beds are not a free couples room at that time")
+        if any(room_ids):
+            raise NotAvailable("That room is not free for a couple at that time")
         raise NotAvailable("No couple-compatible room free at that time")
     if prefer:
         mine = {p.bed_id for p in prefer}
@@ -500,16 +508,18 @@ def find_group(
 
     used_b: set[uuid.UUID] = set()
     chosen_b: dict[int, Bed] = {}
-    bed_order = sorted(range(n), key=lambda i: wishes[i].bed_id is None)
+    bed_order = sorted(
+        range(n), key=lambda i: (wishes[i].bed_id is None, wishes[i].room_id is None)
+    )
     claimed_b = {wishes[i].bed_id for i in range(n) if wishes[i].bed_id}
     claimed_b |= {p.bed_id for i in range(n) if (p := preferred(i))}
     for i in bed_order:
         wish, mine = wishes[i], preferred(i)
-        options = [
-            b for b in beds if b.id not in used_b and (wish.bed_id is None or b.id == wish.bed_id)
-        ]
+        options = [b for b in beds if b.id not in used_b and wish.fits(b)]
         if not options:
-            raise NotAvailable("The requested bed is not free at that time")
+            if wish.bed_id:
+                raise NotAvailable("The requested bed is not free at that time")
+            raise NotAvailable("The requested room is not free at that time")
         options.sort(
             key=lambda b: (
                 not (mine and b.id == mine.bed_id),
@@ -782,11 +792,20 @@ def create_booking(
 
 @dataclass(frozen=True)
 class GuestWish:
-    """What the desk asked for one guest: a therapist, a gender, a bed (all optional)."""
+    """What the desk asked for one guest: a therapist, a gender, a room or a bed (all
+    optional). A room lets the system pick any free bed in it."""
 
     therapist_id: uuid.UUID | None = None
     gender: str | None = None
     bed_id: uuid.UUID | None = None
+    room_id: uuid.UUID | None = None
+
+    def fits(self, bed: Bed | Pair) -> bool:
+        """The bed (or pair) is in the room and is the bed the desk asked for, if any."""
+        bed_id = bed.id if isinstance(bed, Bed) else bed.bed_id
+        return (self.bed_id is None or bed_id == self.bed_id) and (
+            self.room_id is None or bed.room_id == self.room_id
+        )
 
 
 def pick_pairs(
@@ -823,6 +842,7 @@ def pick_pairs(
             therapist_ids=(w1.therapist_id, w2.therapist_id),
             genders=(w1.gender, w2.gender),
             bed_ids=(w1.bed_id, w2.bed_id),
+            room_ids=(w1.room_id, w2.room_id),
             prefer=prefer,
         )
     wish = wishes[0]
@@ -834,8 +854,7 @@ def pick_pairs(
         therapist_id=wish.therapist_id,
         gender=wish.gender,
     )
-    if wish.bed_id:
-        pairs = [p for p in pairs if p.bed_id == wish.bed_id]
+    pairs = [p for p in pairs if wish.fits(p)]
     if not pairs:
         raise NotAvailable("No free therapist and bed at that time")
     if prefer:
@@ -948,7 +967,9 @@ def reschedule(
     # unless the desk picked a therapist by name.
     if len(wishes) == len(items):
         wishes = [
-            w if w.therapist_id else GuestWish(None, w.gender or i.preferred_gender, w.bed_id)
+            w
+            if w.therapist_id
+            else GuestWish(None, w.gender or i.preferred_gender, w.bed_id, w.room_id)
             for w, i in zip(wishes, items, strict=True)
         ]
     before = {
@@ -984,6 +1005,9 @@ def reschedule(
             for item, pair, status, wish, (price, at_member) in zip(
                 items, pairs, handle["statuses"], wishes, charges, strict=True
             ):
+                if pair.therapist_id != item.therapist_id:
+                    # Someone else does it now: the client's request no longer holds.
+                    item.therapist_requested = False
                 item.therapist_id = pair.therapist_id
                 item.bed_id = pair.bed_id
                 item.service_variant_id = variant.id

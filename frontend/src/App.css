@@ -1226,6 +1226,11 @@ tr.selected td {
   gap: 8px;
 }
 
+/* The gender buttons get their own line, so Therapist and Room sit side by side. */
+.guest-row > .field:has(.segmented-buttons) {
+  grid-column: 1 / -1;
+}
+
 .guest-title {
   grid-column: 1 / -1;
   margin: 4px 0 0;
