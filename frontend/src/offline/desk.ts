@@ -153,6 +153,7 @@ export interface NewBookingIn {
     guest_client_id: string | null
     variant_id?: string | null
     offset_min?: number
+    addon_ids?: string[]
   }[]
   notes: string | null
   check_in_now: boolean

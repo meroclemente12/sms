@@ -662,6 +662,7 @@ function BookingBlock({
         </span>
         <span className="b-line small">
           {clockIn(item.starts_at, tz)}–{clockIn(item.ends_at, tz)} · {item.service_name} {item.variant_label}
+          {item.addons?.length ? ` + ${item.addons.join(', ')}` : ''}
         </span>
         {height > 60 && <span className="b-line small muted-ink">{sub}</span>}
         {height > 80 && (

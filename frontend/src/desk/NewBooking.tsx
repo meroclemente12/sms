@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import type { FormEvent } from 'react'
 import { api, isMember, priceAt } from '../api'
-import type { Booking, BookingType, Channel, Client, GuestWish, PreferredGender, Price, Room, Service, Slot, Therapist } from '../api'
+import type { Booking, BookingType, BranchAddon, Channel, Client, GuestWish, PreferredGender, Price, Room, Service, Slot, Therapist } from '../api'
 import { Drawer, ErrorNote, Field } from '../components/ui'
 import { useAction, useLoad } from '../components/hooks'
 import { useBusinessDay } from '../auth'
@@ -29,9 +29,46 @@ interface GuestForm {
   variantId: string
   /** Minutes after the booking's start (Multiple only). */
   offset: number
+  /** Add-ons right after this guest's service (the same one may be added twice). */
+  addonIds: string[]
 }
 
-const NO_GUEST: GuestForm = { therapistId: '', gender: '', name: '', roomId: '', variantId: '', offset: 0 }
+const NO_GUEST: GuestForm = { therapistId: '', gender: '', name: '', roomId: '', variantId: '', offset: 0, addonIds: [] }
+
+/** An add-on's price at this branch. */
+const addonPrice = (a: BranchAddon) => Number(a.branch_price ?? a.default_price)
+
+/** The add-ons picked for one guest, each removable, and a picker to add more. */
+function AddonPicker({ offered, value, onChange }: { offered: BranchAddon[]; value: string[]; onChange: (ids: string[]) => void }) {
+  const byId = new Map(offered.map((a) => [a.addon_id, a]))
+  return (
+    <div className="field addon-picker">
+      <span className="field-label">Add-ons</span>
+      <div className="addon-chips">
+        {value.map((id, n) => {
+          const a = byId.get(id)
+          if (!a) return null
+          return (
+            <span key={`${id}-${n}`} className="chip">
+              {a.name} · {a.duration_min} min · {peso(addonPrice(a))}
+              <button type="button" aria-label={`Remove ${a.name}`} onClick={() => onChange(value.filter((_, j) => j !== n))}>
+                ×
+              </button>
+            </span>
+          )
+        })}
+        <select value="" aria-label="Add an add-on" onChange={(e) => e.target.value && onChange([...value, e.target.value])}>
+          <option value="">+ Add-on…</option>
+          {offered.map((a) => (
+            <option key={a.addon_id} value={a.addon_id}>
+              {a.name} · {a.duration_min} min · {peso(addonPrice(a))}
+            </option>
+          ))}
+        </select>
+      </div>
+    </div>
+  )
+}
 
 /** "Starts" choices for a guest of a Multiple booking: with the group, or up to 3 h later. */
 const OFFSETS = [0, 15, 30, 45, 60, 75, 90, 105, 120, 150, 180]
@@ -136,13 +173,14 @@ export default function NewBooking({
 }) {
   const setup = useLoad(
     async () => {
-      const [channels, prices, services, therapists, rooms] = await Promise.all([
+      const [channels, prices, services, therapists, rooms, addons] = await Promise.all([
         api<Channel[]>('/channels'),
         api<Price[]>(`/branches/${branchId}/prices`),
         api<Service[]>('/services'),
         api<Therapist[]>(`/branches/${branchId}/therapists`),
         // Offline with no saved copy: no room picker, the system picks the bed.
         api<Room[]>(`/branches/${branchId}/rooms`).catch(() => [] as Room[]),
+        api<BranchAddon[]>(`/branches/${branchId}/addons`).catch(() => [] as BranchAddon[]),
       ])
       return {
         channels: channels.filter((c) => c.active),
@@ -150,6 +188,7 @@ export default function NewBooking({
         services,
         therapists,
         rooms: rooms.filter((r) => r.active && r.beds.some((b) => b.active)),
+        addons: addons.filter((a) => a.active && a.offered),
       }
     },
     [branchId],
@@ -214,6 +253,8 @@ export default function NewBooking({
     [guests, guestCount, group, males, females, skilledFor, setup.data, perGuest, variantId, service],
   )
   const rooms = useMemo(() => setup.data?.rooms ?? [], [setup.data])
+  const offeredAddons = useMemo(() => setup.data?.addons ?? [], [setup.data])
+  const addonById = useMemo(() => new Map(offeredAddons.map((a) => [a.addon_id, a])), [offeredAddons])
   const spaces = useMemo(() => coupleSpaces(rooms), [rooms])
   const space = couple ? spaces.find((x) => x.key === spaceKey) : undefined
   const wishes: GuestWish[] = useMemo(
@@ -228,9 +269,10 @@ export default function NewBooking({
           room_id: roomId,
           variant_id: g.variantId && g.variantId !== variantId ? g.variantId : null,
           offset_min: g.offset,
+          extra_min: g.addonIds.reduce((m, id) => m + (addonById.get(id)?.duration_min ?? 0), 0),
         }
       }),
-    [shownGuests, bookingType, start.bedId, couple, space, variantId],
+    [shownGuests, bookingType, start.bedId, couple, space, variantId, addonById],
   )
   // Members pay the member price (the client who booked; in a group, their own place).
   const member = isMember(client, day)
@@ -239,14 +281,20 @@ export default function NewBooking({
   const unitPrice = charge ? Number(charge.price) : 0
   // A couples service has one price for both; otherwise every guest pays their service's price
   // (the client who booked pays the member price when there is one).
-  const total = couplesService
-    ? (memberPrice ?? unitPrice)
-    : shownGuests.reduce((sum, g, i) => {
+  const addonsTotal = shownGuests.reduce(
+    (sum, g) => sum + g.addonIds.reduce((s2, id) => s2 + (addonById.has(id) ? addonPrice(addonById.get(id)!) : 0), 0),
+    0,
+  )
+  const total =
+    addonsTotal +
+    (couplesService
+      ? (memberPrice ?? unitPrice)
+      : shownGuests.reduce((sum, g, i) => {
         const p = priceOf(guestVariant(g))
         if (!p) return sum
         const c = priceAt(p)
         return sum + Number(i === 0 && member && c.member != null ? c.member : c.price)
-      }, 0)
+      }, 0))
 
   function chooseType(t: BookingType) {
     setChosenType(t)
@@ -328,6 +376,7 @@ export default function NewBooking({
             guest_client_id: i === 0 ? client.id : null,
             variant_id: wishes[i].variant_id ?? null,
             offset_min: wishes[i].offset_min ?? 0,
+            addon_ids: shownGuests[i].addonIds,
           })),
           notes: notes.trim() || null,
           check_in_now: start.walkIn,
@@ -537,6 +586,16 @@ export default function NewBooking({
                         ))}
                       </select>
                     </Field>
+                    {offeredAddons.length > 0 && (
+                      <AddonPicker
+                        offered={offeredAddons}
+                        value={g.addonIds}
+                        onChange={(ids) => {
+                          setGuest(i, { addonIds: ids })
+                          setSlot(null)
+                        }}
+                      />
+                    )}
                     {!couple && rooms.length > 0 && (
                       <Field label="Room">
                         <select value={g.roomId} onChange={(e) => setGuest(i, { roomId: e.target.value })}>

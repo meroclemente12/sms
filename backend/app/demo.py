@@ -17,6 +17,7 @@ from app.db import SessionLocal, set_tenant
 from app.funds import add_default_accounts, ensure_categories
 from app.lifecycle import transition
 from app.models import (
+    Addon,
     Bed,
     BedType,
     BookingChannel,
@@ -65,6 +66,14 @@ THERAPISTS = [
     ("Dante", "male", "#f2a541", ["Hilot", "Swedish massage"]),
     ("Elena", "female", "#9b5de5", ["Foot spa", "Swedish massage", "Couples massage"]),
     ("Faye", "female", "#00a6a6", ["Swedish massage", "Hilot", "Foot spa", "Couples massage"]),
+]
+
+
+# Add-ons: name, minutes, price, therapist commission.
+ADDONS = [
+    ("Ventosa", 30, 350, 70),
+    ("Hot stones", 15, 250, 50),
+    ("Foot scrub", 15, 200, 40),
 ]
 
 
@@ -149,6 +158,18 @@ def seed_demo(password: str = DEMO_PASSWORD) -> bool:
                         commission=default_commission(minutes),
                     )
                 )
+
+        for n, (name, minutes, price, commission) in enumerate(ADDONS):
+            session.add(
+                Addon(
+                    tenant_id=tid,
+                    name=name,
+                    duration_min=minutes,
+                    price=Decimal(price),
+                    commission=Decimal(commission),
+                    sort_order=n,
+                )
+            )
 
         today = datetime.now(tz).date()
         for name, gender, colour, skills in THERAPISTS:

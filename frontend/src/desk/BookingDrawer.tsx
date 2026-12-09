@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api, priceAt } from '../api'
-import type { Booking, BookingEvent, BookingStatus, Channel, Price, Room, Slot, Therapist } from '../api'
+import type { Booking, BookingEvent, BookingItem, BookingStatus, BranchAddon, Channel, Price, Room, Slot, Therapist } from '../api'
 import { Drawer, ErrorNote, Field, StatusBadge } from '../components/ui'
 import { useAction, useLoad } from '../components/hooks'
 import { useBusinessDay } from '../auth'
@@ -30,6 +30,71 @@ const NEXT: Record<BookingStatus, { to: BookingStatus; label: string; primary?: 
 }
 
 const MOVABLE: BookingStatus[] = ['booked', 'confirmed', 'checked_in']
+// Add-ons can be added or taken off until check-out.
+const ADDON_OPEN: BookingStatus[] = ['booked', 'confirmed', 'checked_in', 'in_service']
+
+/** A guest's add-ons, with remove buttons and a picker while the booking is open. */
+function ItemAddons({
+  booking,
+  item,
+  offered,
+  canEdit,
+  onChanged,
+}: {
+  booking: Booking
+  item: BookingItem
+  offered: BranchAddon[]
+  canEdit: boolean
+  onChanged: (b: Booking) => void
+}) {
+  const { busy, error, run } = useAction()
+  const lines = item.addons ?? []
+  const choices = offered.filter((a) => a.active && a.offered)
+  if (lines.length === 0 && (!canEdit || choices.length === 0)) return null
+  return (
+    <div className="item-addons">
+      <div className="addon-chips">
+        {lines.map((l) => (
+          <span key={l.id} className="chip">
+            + {l.name} · {l.duration_min} min · {peso(l.price)}
+            {canEdit && (
+              <button
+                type="button"
+                aria-label={`Remove ${l.name}`}
+                disabled={busy}
+                onClick={() => void run(async () => onChanged(await api<Booking>(`/bookings/${booking.id}/addons/${l.id}`, { method: 'DELETE' })))}
+              >
+                ×
+              </button>
+            )}
+          </span>
+        ))}
+        {canEdit && choices.length > 0 && (
+          <select
+            value=""
+            disabled={busy}
+            aria-label="Add an add-on"
+            onChange={(e) => {
+              const addonId = e.target.value
+              if (addonId)
+                void run(async () =>
+                  onChanged(await api<Booking>(`/bookings/${booking.id}/items/${item.id}/addons`, { method: 'POST', json: { addon_id: addonId } })),
+                )
+            }}
+          >
+            <option value="">+ Add-on…</option>
+            {choices.map((a) => (
+              <option key={a.addon_id} value={a.addon_id}>
+                {a.name} · {a.duration_min} min · {peso(a.branch_price ?? a.default_price)}
+              </option>
+            ))}
+          </select>
+        )}
+      </div>
+      <ErrorNote message={error} />
+    </div>
+  )
+}
 
 export default function BookingDrawer({
   bookingId,
@@ -47,6 +112,10 @@ export default function BookingDrawer({
   const { data: b, error, setData, reload } = useLoad(() => api<Booking>(`/bookings/${bookingId}`), [bookingId])
   const [mode, setMode] = useState<'view' | 'move' | 'edit' | 'cancel' | 'checkout' | 'checkin' | 'swap'>('view')
   const action = useAction()
+  const addons = useLoad(
+    () => (b ? api<BranchAddon[]>(`/branches/${b.branch_id}/addons`).catch(() => [] as BranchAddon[]) : Promise.resolve([] as BranchAddon[])),
+    [b?.branch_id],
+  )
   // Guests with their own service or start time: show each guest's.
   const mixed = b ? b.items.some((i) => (i.variant_id && i.variant_id !== b.variant_id) || i.starts_at !== b.starts_at) : false
   // Once its offline changes are sent, show the booking as the server has it.
@@ -119,6 +188,13 @@ export default function BookingDrawer({
                   <span className="muted">
                     {i.room_name} · {i.bed_label}
                   </span>
+                  <ItemAddons
+                    booking={b}
+                    item={i}
+                    offered={addons.data ?? []}
+                    canEdit={ADDON_OPEN.includes(b.status) && mode === 'view'}
+                    onChanged={updated}
+                  />
                 </dd>
               </div>
             ))}
@@ -450,6 +526,7 @@ function MoveForm({
     therapist_id: keep ? i.therapist_id : null,
     variant_id: mixed ? (i.variant_id ?? null) : null,
     offset_min: Math.round((Date.parse(i.starts_at) - Date.parse(booking.starts_at)) / 60000),
+    extra_min: (i.addons ?? []).reduce((m, x) => m + x.duration_min, 0),
   }))
 
   return (
@@ -573,6 +650,8 @@ function eventText(e: BookingEvent, tz: string, names: Names): string {
       .join(' and ')}`
   }
   if (EVENT_LABEL[e.event_type]) return EVENT_LABEL[e.event_type]
+  if (e.event_type === 'addon.added') return `Add-on ${String(p.name)} (${String(p.minutes)} min, ${peso(String(p.price))})`
+  if (e.event_type === 'addon.removed') return `Add-on ${String(p.name)} removed`
   if (e.event_type === 'discount.applied') return `Discount ${String(p.code)}: −${peso(String(p.amount))}`
   if (e.event_type === 'discount.removed') return `Discount ${String(p.code)} removed`
   if (e.event_type.startsWith('payment.')) {

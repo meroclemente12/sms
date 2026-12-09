@@ -17,6 +17,7 @@ import AccountingDashboard from './pages/AccountingDashboard'
 import Payments from './pages/Payments'
 import SchedulePage from './pages/setup/SchedulePage'
 import ServicesPage from './pages/setup/ServicesPage'
+import AddonsPage from './pages/setup/AddonsPage'
 import StaffPage from './pages/setup/StaffPage'
 import TherapistsPage from './pages/setup/TherapistsPage'
 import PaySettingsPage from './pages/setup/PaySettingsPage'
@@ -49,6 +50,7 @@ function Routed() {
           <>
             <Route path="setup/branches" element={<BranchesPage />} />
             <Route path="setup/services" element={<ServicesPage />} />
+            <Route path="setup/addons" element={<AddonsPage />} />
             <Route path="setup/therapists" element={<TherapistsPage />} />
             <Route path="setup/schedule" element={<SchedulePage />} />
             <Route path="setup/channels" element={<ChannelsPage />} />

@@ -2364,3 +2364,40 @@ button.att-button.has-files {
   align-items: center;
   gap: 8px;
 }
+
+/* Add-ons on a guest: removable chips and a picker, on their own line. */
+.guest-row > .addon-picker {
+  grid-column: 1 / -1;
+}
+
+.addon-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.addon-chips .chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 13px;
+}
+
+.addon-chips .chip button {
+  border: 0;
+  background: none;
+  padding: 0 2px;
+  min-height: 0;
+  line-height: 1;
+  cursor: pointer;
+  color: var(--muted);
+}
+
+.addon-chips select {
+  width: auto;
+}
+
+.item-addons {
+  margin-top: 4px;
+}

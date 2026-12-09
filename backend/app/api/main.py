@@ -4,6 +4,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api import (
+    addons,
     attachments,
     auth,
     bookings,
@@ -45,3 +46,4 @@ app.include_router(funds.router)
 app.include_router(fund_plans.router)
 app.include_router(offline.router)
 app.include_router(attachments.router)
+app.include_router(addons.router)

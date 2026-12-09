@@ -818,6 +818,8 @@ class GuestRequest:
     # This guest's own service option and how many minutes after the booking they start.
     variant_id: uuid.UUID | None = None
     offset_min: int = 0
+    # Add-ons done right after this guest's service (they make it longer).
+    addon_ids: tuple[uuid.UUID, ...] = ()
 
 
 def create_booking(
@@ -849,11 +851,20 @@ def create_booking(
     service = variant.service
     kind = booking_type_for(service, len(guests), booking_type)
     check_guest_count(service, len(guests), kind)
+    from app.addons import addon_minutes, attach, get_addons
+
     plans = plan_guests(
         session,
         variant_id,
         starts_at,
-        [GuestWish(variant_id=g.variant_id, offset_min=g.offset_min) for g in guests],
+        [
+            GuestWish(
+                variant_id=g.variant_id,
+                offset_min=g.offset_min,
+                extra_min=addon_minutes(session, list(g.addon_ids)),
+            )
+            for g in guests
+        ],
     )
     check_plans(plans, kind)
     check_couple_space(session, kind, [g.pair for g in guests])
@@ -903,6 +914,9 @@ def create_booking(
                 preferred_gender=g.preferred_gender,
             )
         )
+    for g, item in zip(guests, booking.items, strict=True):
+        for addon in get_addons(session, list(g.addon_ids)):
+            attach(session, item, addon, branch_id, user_id)
     try:
         with session.begin_nested():
             session.add(booking)

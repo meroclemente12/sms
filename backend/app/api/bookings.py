@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import uuid
+from dataclasses import replace
 from datetime import date, datetime, time
 from decimal import Decimal
 from typing import Annotated, Literal
@@ -13,6 +14,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.addons import addon_minutes
 from app.api.deps import DeskSession, Staff, StaffSession, ensure_branch
 from app.api.payments import PaymentIn, PaymentOut, payments_for_booking
 from app.business_day import business_date, day_bounds, opening_hours
@@ -117,6 +119,9 @@ class WishIn(BaseModel):
     offset_min: int = Field(
         default=0, ge=0, le=720, description="Starts this many minutes after the booking"
     )
+    extra_min: int = Field(
+        default=0, ge=0, le=600, description="Add-on minutes after the service (searching)"
+    )
 
     def wish(self) -> GuestWish:
         return GuestWish(
@@ -126,6 +131,7 @@ class WishIn(BaseModel):
             self.room_id,
             variant_id=self.variant_id,
             offset_min=self.offset_min,
+            extra_min=self.extra_min,
         )
 
 
@@ -198,6 +204,9 @@ class GuestIn(WishIn):
     guest_client_id: uuid.UUID | None = None
     guest_name: str | None = Field(default=None, max_length=200)
     therapist_requested: bool = False
+    addon_ids: list[uuid.UUID] = Field(
+        default=[], max_length=10, description="Add-ons right after this guest's service"
+    )
 
 
 class BookingIn(BaseModel):
@@ -213,6 +222,14 @@ class BookingIn(BaseModel):
     notes: str | None = None
     check_in_now: bool = False
     booking_type: Kind | None = Field(default=None, description=KIND_HELP)
+
+
+class AddonLineOut(BaseModel):
+    id: uuid.UUID
+    addon_id: uuid.UUID
+    name: str
+    duration_min: int
+    price: Decimal
 
 
 class ItemOut(BaseModel):
@@ -235,6 +252,7 @@ class ItemOut(BaseModel):
     at_member_price: bool = False
     therapist_requested: bool
     preferred_gender: str | None
+    addons: list[AddonLineOut] = []
 
 
 class EventOut(BaseModel):
@@ -323,7 +341,7 @@ def _out(db: Session, b: Booking, *, with_events: bool = False) -> BookingOut:
     paid = (b.attributes or {}).get("amount_paid")
     if payments:
         paid = sum((p.amount for p in payments), Decimal(0))
-    subtotal = sum((i.price for i in items), Decimal(0))
+    subtotal = sum((i.price + i.addon_total for i in items), Decimal(0))
     r = redemption_for(db, b.id)
     discount = (
         DiscountOut(
@@ -383,6 +401,16 @@ def _out(db: Session, b: Booking, *, with_events: bool = False) -> BookingOut:
                 at_member_price=i.at_member_price,
                 therapist_requested=i.therapist_requested,
                 preferred_gender=i.preferred_gender,
+                addons=[
+                    AddonLineOut(
+                        id=a.id,
+                        addon_id=a.addon_id,
+                        name=a.name,
+                        duration_min=a.duration_min,
+                        price=a.price,
+                    )
+                    for a in i.addons
+                ],
             )
             for i in items
         ],
@@ -419,7 +447,7 @@ def post_booking(ctx: DeskSession, body: BookingIn) -> BookingOut:
             body.branch_id,
             body.variant_id,
             body.starts_at,
-            [g.wish() for g in body.guests],
+            [replace(g.wish(), extra_min=addon_minutes(db, g.addon_ids)) for g in body.guests],
             booking_type=body.booking_type,
         )
         booking = create_booking(
@@ -439,6 +467,7 @@ def post_booking(ctx: DeskSession, body: BookingIn) -> BookingOut:
                     preferred_gender=g.preferred_gender,
                     variant_id=g.variant_id,
                     offset_min=g.offset_min,
+                    addon_ids=tuple(g.addon_ids),
                 )
                 for p, g in zip(pairs, body.guests, strict=True)
             ],
@@ -651,6 +680,7 @@ class BoardItem(BaseModel):
     channel_name: str
     therapist_requested: bool
     preferred_gender: str | None
+    addons: list[str] = Field(default=[], description="Add-on names on this guest")
     guest_count: int = Field(description="Guests in the whole booking")
     booking_type: Kind
     couples: bool = Field(description="A couple booking: its rooms are joined for it")
@@ -777,6 +807,7 @@ def board(
             guest_name=i.guest_name,
             service_name=svc.name,
             variant_label=v.label,
+            addons=[a.name for a in i.addons],
             channel_name=channel_name,
             therapist_requested=i.therapist_requested,
             preferred_gender=i.preferred_gender,

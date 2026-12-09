@@ -395,6 +395,8 @@ export interface GuestWish {
   variant_id?: string | null
   /** Starts this many minutes after the booking. */
   offset_min?: number
+  /** Add-on minutes after the service (for the free-time search). */
+  extra_min?: number
 }
 
 export interface BookingItem {
@@ -419,6 +421,40 @@ export interface BookingItem {
   at_member_price?: boolean
   therapist_requested: boolean
   preferred_gender: PreferredGender | null
+  /** Missing on bookings made offline. */
+  addons?: AddonLine[]
+}
+
+export interface Addon {
+  id: string
+  name: string
+  description: string | null
+  duration_min: number
+  price: string
+  commission: string
+  sort_order: number
+  active: boolean
+}
+
+/** An add-on as offered at one branch. */
+export interface BranchAddon {
+  addon_id: string
+  name: string
+  description: string | null
+  duration_min: number
+  default_price: string
+  branch_price: string | null
+  offered: boolean
+  active: boolean
+}
+
+/** An add-on on a guest's service (name, minutes and price as when it was added). */
+export interface AddonLine {
+  id: string
+  addon_id: string
+  name: string
+  duration_min: number
+  price: string
 }
 
 export interface BookingEvent {
@@ -514,6 +550,8 @@ export interface BoardItem extends Span {
   channel_name: string
   therapist_requested: boolean
   preferred_gender: PreferredGender | null
+  /** Add-on names on this guest. */
+  addons?: string[]
   guest_count: number
   booking_type?: BookingType
   /** A couple booking: its rooms are joined for it. */

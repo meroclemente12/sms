@@ -25,8 +25,12 @@ TABLES = ("fund_schedules", "fund_allocations", "fund_allocation_moves")
 
 def _common() -> list[sa.Column]:
     return [
-        sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
-        sa.Column("updated_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+        sa.Column(
+            "created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
+        ),
+        sa.Column(
+            "updated_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
+        ),
         sa.Column("attributes", postgresql.JSONB(), server_default="{}", nullable=False),
     ]
 
@@ -105,7 +109,9 @@ def upgrade() -> None:
         sa.Column("business_date", sa.Date(), nullable=False),
         sa.Column("note", sa.Text()),
         sa.Column("recorded_by", sa.UUID(), sa.ForeignKey("users.id")),
-        sa.Column("recorded_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+        sa.Column(
+            "recorded_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
+        ),
         sa.CheckConstraint("amount <> 0", name="move_not_zero"),
     )
     op.create_index("ix_fund_allocation_moves_tenant_id", "fund_allocation_moves", ["tenant_id"])

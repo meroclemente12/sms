@@ -43,8 +43,12 @@ CATEGORIES = (
 
 def _common() -> list[sa.Column]:
     return [
-        sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
-        sa.Column("updated_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+        sa.Column(
+            "created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
+        ),
+        sa.Column(
+            "updated_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
+        ),
         sa.Column("attributes", postgresql.JSONB(), server_default="{}", nullable=False),
     ]
 
@@ -73,7 +77,9 @@ def upgrade() -> None:
         sa.Column("sort_order", sa.Integer(), nullable=False),
         sa.Column("active", sa.Boolean(), nullable=False),
         *_common(),
-        sa.CheckConstraint("kind IN ('cash', 'bank', 'ewallet', 'petty_cash')", name="kind_allowed"),
+        sa.CheckConstraint(
+            "kind IN ('cash', 'bank', 'ewallet', 'petty_cash')", name="kind_allowed"
+        ),
         sa.UniqueConstraint("branch_id", "name"),
     )
     op.create_index("ix_fund_accounts_tenant_id", "fund_accounts", ["tenant_id"])
@@ -108,7 +114,9 @@ def upgrade() -> None:
         sa.Column("reference", sa.String(100)),
         sa.Column("transfer_id", sa.UUID()),
         sa.Column("recorded_by", sa.UUID(), sa.ForeignKey("users.id")),
-        sa.Column("recorded_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+        sa.Column(
+            "recorded_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
+        ),
         sa.Column("voided_by", sa.UUID(), sa.ForeignKey("users.id")),
         sa.Column("voided_at", sa.DateTime(timezone=True)),
         sa.Column("void_reason", sa.Text()),
@@ -130,9 +138,7 @@ def upgrade() -> None:
 
     op.add_column(
         "payment_methods",
-        sa.Column(
-            "account_id", sa.UUID(), sa.ForeignKey("fund_accounts.id", ondelete="SET NULL")
-        ),
+        sa.Column("account_id", sa.UUID(), sa.ForeignKey("fund_accounts.id", ondelete="SET NULL")),
     )
     op.create_index("ix_payment_methods_account_id", "payment_methods", ["account_id"])
 

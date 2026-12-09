@@ -175,7 +175,7 @@ def get_client(ctx: StaffSession, client_id: uuid.UUID) -> ClientDetail:
     for item, booking, branch, service, label, therapist in rows:
         # A couples booking made by this client is one visit at the booking's full price.
         if booking.id in visits:
-            visits[booking.id].price += item.price
+            visits[booking.id].price += item.price + item.addon_total
             continue
         visits[booking.id] = VisitOut(
             booking_id=booking.id,
@@ -185,7 +185,7 @@ def get_client(ctx: StaffSession, client_id: uuid.UUID) -> ClientDetail:
             variant_label=label,
             therapist_name=therapist,
             status=item.status,
-            price=item.price,
+            price=item.price + item.addon_total,
         )
     return ClientDetail(
         **ClientOut.model_validate(client).model_dump(), visits=list(visits.values())

@@ -6,6 +6,7 @@ import OfflineBar from './desk/OfflineBar'
 const SETUP_LINKS = [
   { to: '/setup/branches', label: 'Branches and rooms' },
   { to: '/setup/services', label: 'Services and prices' },
+  { to: '/setup/addons', label: 'Add-ons' },
   { to: '/setup/therapists', label: 'Therapists' },
   { to: '/setup/schedule', label: 'Shifts and time off' },
   { to: '/setup/channels', label: 'Booking channels' },
