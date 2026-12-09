@@ -11,8 +11,10 @@ from app.scheduling import (
     NotAvailable,
     create_booking,
     find_slots,
+    free_beds,
     pick_pairs,
     reschedule,
+    window_for,
 )
 from tests.conftest import at
 
@@ -125,7 +127,7 @@ def test_move_keeps_each_guests_service_and_offset(session, spa):
         reschedule(session, b, starts_at=at(13), variant_id=spa.swedish60.id)
 
 
-def test_couple_with_two_services_starts_together(session, spa):
+def test_couple_with_two_services(session, spa):
     hilot = _hilot90(session, spa)
     wishes = [GuestWish(), GuestWish(variant_id=hilot.id)]
     pairs = pick_pairs(
@@ -134,15 +136,56 @@ def test_couple_with_two_services_starts_together(session, spa):
     assert pairs[0].room_id == pairs[1].room_id
     b = _book(session, spa, pairs, wishes, at(10), kind="couple")
     assert [i.price for i in b.items] == [Decimal("800"), Decimal("1200")]
-    with pytest.raises(ValueError, match="together"):
-        pick_pairs(
-            session,
-            spa.branch.id,
-            spa.swedish60.id,
-            at(10),
-            [GuestWish(), GuestWish(offset_min=15)],
-            booking_type="couple",
-        )
+
+
+def test_couple_guests_may_start_apart_and_hold_the_room(session, spa):
+    wishes = [GuestWish(), GuestWish(offset_min=30)]
+    pairs = pick_pairs(
+        session, spa.branch.id, spa.swedish60.id, at(14), wishes, booking_type="couple"
+    )
+    b = _book(session, spa, pairs, wishes, at(14), kind="couple")
+    first, second = b.items
+    assert (first.starts_at, second.starts_at) == (at(14), at(14, 30))
+    # Both beds are held from the first start to the last end plus cleanup.
+    assert first.blocked_from == second.blocked_from == at(14)
+    assert first.blocked_until == second.blocked_until == at(15, 50)
+    # Nobody else gets the couples room in between: only the two singles are offered.
+    w = window_for(spa.swedish60, spa.swedish60.service, at(14))
+    free = free_beds(session, spa.branch.id, spa.swedish60.service, w)
+    assert {x.id for x in free} == {spa.bed_a.id, spa.bed_b.id}
+
+
+def test_drag_one_guest_of_a_group(session, spa):
+    wishes = [GuestWish(), GuestWish()]
+    pairs = pick_pairs(
+        session, spa.branch.id, spa.swedish60.id, at(14), wishes, booking_type="group"
+    )
+    b = _book(session, spa, pairs, wishes, at(14))
+    one, two = b.items
+    keep = (two.therapist_id, two.bed_id)
+    # Guest 1 is dragged an hour earlier; guest 2 stays exactly where they are.
+    reschedule(
+        session,
+        b,
+        starts_at=at(13),
+        wishes=[
+            GuestWish(therapist_id=one.therapist_id, offset_min=0),
+            GuestWish(therapist_id=keep[0], bed_id=keep[1], offset_min=60),
+        ],
+    )
+    assert (one.starts_at, two.starts_at) == (at(13), at(14))
+    assert (two.therapist_id, two.bed_id) == keep
+    # Then the earlier guest is dragged back after the other: offsets follow the new start.
+    reschedule(
+        session,
+        b,
+        starts_at=at(14),
+        wishes=[
+            GuestWish(therapist_id=one.therapist_id, offset_min=45),
+            GuestWish(therapist_id=keep[0], bed_id=keep[1], offset_min=0),
+        ],
+    )
+    assert (one.starts_at, two.starts_at) == (at(14, 45), at(14))
 
 
 def test_couples_service_cannot_be_mixed(session, spa):

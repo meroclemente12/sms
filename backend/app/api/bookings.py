@@ -118,8 +118,11 @@ class WishIn(BaseModel):
     variant_id: uuid.UUID | None = Field(
         default=None, description="This guest's own service option (default: the booking's)"
     )
-    offset_min: int = Field(
-        default=0, ge=0, le=720, description="Starts this many minutes after the booking"
+    offset_min: int | None = Field(
+        default=None,
+        ge=0,
+        le=720,
+        description="Starts this many minutes after the booking (moving: empty = unchanged)",
     )
     extra_min: int = Field(
         default=0, ge=0, le=600, description="Add-on minutes after the service (searching)"
@@ -499,7 +502,7 @@ def post_booking(ctx: DeskSession, body: BookingIn) -> BookingOut:
                     therapist_requested=g.therapist_requested,
                     preferred_gender=g.preferred_gender,
                     variant_id=g.variant_id,
-                    offset_min=g.offset_min,
+                    offset_min=g.offset_min or 0,
                     addon_ids=tuple(g.addon_ids),
                 )
                 for p, g in zip(pairs, body.guests, strict=True)
