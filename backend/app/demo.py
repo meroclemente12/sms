@@ -49,6 +49,13 @@ SERVICES = [
     ("Hilot", "Massage", "Massage bed", 1, [("60 min", 60, 900), ("90 min", 90, 1250)]),
     ("Foot spa", "Foot care", "Foot spa chair", 1, [("45 min", 45, 500)]),
     ("Couples massage", "Massage", "Massage bed", 2, [("60 min", 60, 1500), ("90 min", 90, 2100)]),
+    (
+        "Home massage",
+        "Home service",
+        "Massage bed",
+        1,
+        [("60 min", 60, 1200), ("90 min", 90, 1600)],
+    ),
 ]
 
 DESCRIPTIONS = {
@@ -56,12 +63,13 @@ DESCRIPTIONS = {
     "Hilot": "Traditional Filipino healing massage with warm banana leaves and coconut oil.",
     "Foot spa": "Warm soak, scrub and foot massage. Includes nail trim.",
     "Couples massage": "Two guests side by side in the couples room, one therapist each.",
+    "Home massage": "Swedish or hilot at the client's home. The therapist brings oils and linen.",
 }
 
 # name, gender, colour, services they can do
 THERAPISTS = [
-    ("Ana", "female", "#e07a5f", ["Swedish massage", "Hilot", "Couples massage"]),
-    ("Ben", "male", "#3d85c6", ["Swedish massage", "Couples massage"]),
+    ("Ana", "female", "#e07a5f", ["Swedish massage", "Hilot", "Couples massage", "Home massage"]),
+    ("Ben", "male", "#3d85c6", ["Swedish massage", "Couples massage", "Home massage"]),
     ("Carla", "female", "#81b29a", ["Hilot", "Foot spa"]),
     ("Dante", "male", "#f2a541", ["Hilot", "Swedish massage"]),
     ("Elena", "female", "#9b5de5", ["Foot spa", "Swedish massage", "Couples massage"]),
@@ -141,6 +149,7 @@ def seed_demo(password: str = DEMO_PASSWORD) -> bool:
                 bed_type_id=bed_types[bed_type].id,
                 guest_count=guests,
                 buffer_after_min=20,
+                home_service=category == "Home service",
             )
             session.add(svc)
             session.flush()

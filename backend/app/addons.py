@@ -12,7 +12,7 @@ import uuid
 from datetime import timedelta
 from decimal import Decimal
 
-from sqlalchemy import exists, select
+from sqlalchemy import exists, false, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -101,7 +101,7 @@ def _resize(session: Session, item: BookingItem, minutes: int) -> None:
                         & _overlaps(TimeBlock.starts_at, TimeBlock.ends_at, old_end, new_end)
                     )
                     | (
-                        (TimeBlock.bed_id == item.bed_id)
+                        (TimeBlock.bed_id == item.bed_id if item.bed_id else false())
                         & _overlaps(TimeBlock.starts_at, TimeBlock.ends_at, old_until, new_until)
                     )
                 )

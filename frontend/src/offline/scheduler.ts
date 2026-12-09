@@ -2,7 +2,7 @@
 // the offline pack and the bookings saved on this computer. The server checks every
 // offline booking again when it syncs, so a clash with a change made elsewhere is caught.
 
-import type { Board, BookingType, GuestWish, PairRef, Service, Slot, Therapist } from '../api'
+import type { Board, BoardItem, BookingType, GuestWish, PairRef, Service, Slot, Therapist } from '../api'
 import { addDays, businessDayOf, businessToday, minutesOf, zonedIso } from '../time'
 import type { OfflinePack, PackBed } from './types'
 import { ACTIVE } from './types'
@@ -40,7 +40,7 @@ export function openingHours(pack: OfflinePack, day: string): [number, number] {
   return [opens, opens + length * MIN]
 }
 
-function variantOf(pack: OfflinePack, variantId: string) {
+export function variantOf(pack: OfflinePack, variantId: string) {
   for (const s of pack.services) {
     const v = s.variants.find((x) => x.id === variantId)
     if (v) return { service: s, variant: v }
@@ -105,7 +105,10 @@ function freeTherapists(ctx: Ctx, service: Service, w: Window, therapistId?: str
         ? Boolean(bt.clocked_in_at)
         : bt.shifts.some((s) => Date.parse(s.starts_at) <= w.start && Date.parse(s.ends_at) >= w.end)
       if (!onDuty) return false
-      if (items.some((it) => it.therapist_id === t.id && overlaps(Date.parse(it.starts_at), Date.parse(it.ends_at), w.start, w.end))) return false
+      // A home service keeps the therapist away for the travel there and back too.
+      const away = (it: BoardItem) => (it.travel_min ?? 0) * 60000
+      if (items.some((it) => it.therapist_id === t.id && overlaps(Date.parse(it.starts_at) - away(it), Date.parse(it.ends_at) + away(it), w.start, w.end)))
+        return false
       if (blocks.some((bl) => bl.therapist_id === t.id && overlaps(Date.parse(bl.starts_at), Date.parse(bl.ends_at), w.start, w.end))) return false
       return true
     })
@@ -120,6 +123,7 @@ function roomUse(ctx: Ctx, w: Window) {
   const joined = new Set<string>() // rooms with a couple booking in them
   for (const it of items) {
     if (!overlaps(Date.parse(it.blocked_from), Date.parse(it.blocked_until), w.blockedFrom, w.blockedUntil)) continue
+    if (!it.bed_id) continue // a home service holds no room
     const room = roomOf.get(it.bed_id)
     if (!room) continue
     busy.add(room)

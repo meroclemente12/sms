@@ -22,7 +22,7 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field, ValidationError
-from sqlalchemy import func, or_, select
+from sqlalchemy import false, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.api.bookings import (
@@ -642,7 +642,7 @@ def problems_for(db: Session, b: Booking) -> list[str]:
                     (BookingItem.therapist_id == item.therapist_id)
                     & (BookingItem.starts_at < item.ends_at)
                     & (BookingItem.ends_at > item.starts_at),
-                    (BookingItem.bed_id == item.bed_id)
+                    (BookingItem.bed_id == item.bed_id if item.bed_id else false())
                     & (BookingItem.blocked_from < item.blocked_until)
                     & (BookingItem.blocked_until > item.blocked_from),
                 ),
@@ -652,17 +652,21 @@ def problems_for(db: Session, b: Booking) -> list[str]:
             when = f"{_fmt(other.starts_at, tz)}–{_fmt(other.ends_at, tz)}"
             if other.therapist_id == item.therapist_id:
                 out.append(f"{name} is booked with {client} {when}")
-            else:
+            elif item.bed is not None:
                 out.append(f"{item.bed.room.name} · {item.bed.label} is used by {client} {when}")
         blocked = db.scalar(
             select(TimeBlock.reason).where(
-                or_(TimeBlock.therapist_id == item.therapist_id, TimeBlock.bed_id == item.bed_id),
+                or_(
+                    TimeBlock.therapist_id == item.therapist_id,
+                    TimeBlock.bed_id == item.bed_id if item.bed_id else false(),
+                ),
                 TimeBlock.starts_at < item.ends_at,
                 TimeBlock.ends_at > item.starts_at,
             )
         )
         if blocked:
-            out.append(f"{name} or {item.bed.label} is blocked then ({blocked})")
+            where = f" or {item.bed.label}" if item.bed else ""
+            out.append(f"{name}{where} is blocked then ({blocked})")
         out.extend(_linked_room_problems(db, b, item, tz))
         if t is not None and not _on_duty(db, branch, t, item):
             today = business_date(branch, item.starts_at) == branch_today(branch)
@@ -674,6 +678,8 @@ def problems_for(db: Session, b: Booking) -> list[str]:
 
 def _linked_room_problems(db: Session, b: Booking, item: BookingItem, tz: str) -> list[str]:
     """Two linked rooms are used as two singles or as one couples room, never both."""
+    if item.bed is None:
+        return []  # a home service has no room
     room = item.bed.room
     if room.linked_room_id is None:
         return []

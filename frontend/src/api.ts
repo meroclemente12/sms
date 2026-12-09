@@ -216,6 +216,10 @@ export interface Service {
   active: boolean
   /** The hidden "Service to be chosen": books a time slot, the service is picked at check-in. */
   placeholder?: boolean
+  /** Done at the client's place: a therapist only, no room. */
+  home_service?: boolean
+  /** Home service: therapist away this long before and after. */
+  travel_min?: number
   variants: Variant[]
 }
 
@@ -235,6 +239,7 @@ export interface Price {
   offered: boolean
   /** "Service to be chosen": a time slot only. */
   placeholder?: boolean
+  home_service?: boolean
 }
 
 /** Price and member price at a branch (member price null = members pay the normal price). */
@@ -326,6 +331,8 @@ export interface Client {
   gender: Gender | null
   notes: string | null
   allergies: string | null
+  /** Last address used for a home service. */
+  address?: string | null
   /** Enrolled in the membership program: the number on their card. */
   membership_no?: string | null
   /** Last day the membership is good for (null = no end date). */
@@ -415,10 +422,12 @@ export interface BookingItem {
   variant_label?: string
   therapist_id: string
   therapist_name: string
-  bed_id: string
-  bed_label: string
-  room_id: string
-  room_name: string
+  /** Empty for a home service (no room or bed). */
+  bed_id: string | null
+  bed_label: string | null
+  room_id: string | null
+  room_name: string | null
+  travel_min?: number
   guest_name: string | null
   starts_at: string
   ends_at: string
@@ -500,6 +509,11 @@ export interface Booking {
   /** What the guest pays: subtotal minus the discount. */
   total: string
   notes: string | null
+  /** At the client's place: no room or bed. */
+  home_service?: boolean
+  address?: string | null
+  /** Home service: added to the total. */
+  transport_fee?: string
   amount_paid: string | null
   /** Deposits taken before the visit and not given back. */
   deposit_held?: string
@@ -548,7 +562,11 @@ export interface BoardItem extends Span {
   id: string
   booking_id: string
   therapist_id: string
-  bed_id: string
+  /** Empty for a home service. */
+  bed_id: string | null
+  /** Home service: the therapist is away this long before and after. */
+  travel_min?: number
+  address?: string | null
   blocked_from: string
   blocked_until: string
   status: BookingStatus

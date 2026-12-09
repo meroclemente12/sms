@@ -27,7 +27,7 @@ from datetime import datetime, timedelta
 from decimal import ROUND_DOWN, Decimal
 from itertools import combinations, product
 
-from sqlalchemy import and_, exists, func, not_, or_, select, text, true
+from sqlalchemy import and_, exists, func, literal_column, not_, or_, select, text, true
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased
 
@@ -70,13 +70,30 @@ class Window:
     ends_at: datetime
     blocked_from: datetime
     blocked_until: datetime
+    # Home service: the therapist is away this long before and after the service.
+    travel_min: int = 0
+
+    @property
+    def away(self) -> tuple[datetime, datetime]:
+        """When the therapist is busy: the service plus any travel."""
+        t = timedelta(minutes=self.travel_min)
+        return self.starts_at - t, self.ends_at + t
 
 
 @dataclass(frozen=True)
 class Pair:
     therapist_id: uuid.UUID
-    bed_id: uuid.UUID
-    room_id: uuid.UUID
+    # Empty for a home service (no room or bed).
+    bed_id: uuid.UUID | None
+    room_id: uuid.UUID | None
+
+
+# The therapist's busy time of a booking item (service plus travel), kept by a trigger.
+SERVING = literal_column("booking_items.serving")
+
+
+def _busy_overlaps(start: datetime, end: datetime):
+    return SERVING.op("&&")(func.tstzrange(start, end, "[)"))
 
 
 def window_for(
@@ -84,6 +101,9 @@ def window_for(
 ) -> Window:
     """The service's time from ``starts_at``; ``extra_min`` (add-ons) makes it longer."""
     ends_at = starts_at + timedelta(minutes=variant.duration_min + extra_min)
+    if service.home_service:
+        # No bed to clean; the therapist travels there and back.
+        return Window(starts_at, ends_at, starts_at, ends_at, service.travel_min)
     return Window(
         starts_at=starts_at,
         ends_at=ends_at,
@@ -103,6 +123,7 @@ def union(windows: list[Window]) -> Window:
         ends_at=max(w.ends_at for w in windows),
         blocked_from=min(w.blocked_from for w in windows),
         blocked_until=max(w.blocked_until for w in windows),
+        travel_min=max(w.travel_min for w in windows),
     )
 
 
@@ -201,6 +222,11 @@ def check_plans(plans: list[GuestPlan], kind: str) -> None:
     couples = [p for p in plans if p.service.guest_count == 2]
     if couples and len({p.variant.id for p in plans}) > 1:
         raise ValueError(f"{couples[0].service.name} is one service for both guests")
+    homes = {p.service.home_service for p in plans}
+    if len(homes) > 1:
+        raise ValueError("A home service and spa services cannot be in one booking")
+    if True in homes and kind == BookingType.couple:
+        raise ValueError("A home service has no couples room: book the guests as Multiple")
     if kind == BookingType.couple:
         if len({p.window.starts_at for p in plans}) > 1:
             raise ValueError("A couple starts together")
@@ -267,6 +293,7 @@ def free_therapists(
 
     Ordered least-busy first (fewest active items that day) so work spreads evenly.
     """
+    away_from, away_until = w.away
     day_start = w.starts_at - timedelta(hours=24)
     day_end = w.starts_at + timedelta(hours=24)
     load = (
@@ -296,13 +323,13 @@ def free_therapists(
                 exists().where(
                     BookingItem.therapist_id == Therapist.id,
                     BookingItem.status.in_(ACTIVE_STATUSES),
-                    _overlaps(BookingItem.starts_at, BookingItem.ends_at, w.starts_at, w.ends_at),
+                    _busy_overlaps(away_from, away_until),
                 )
             ),
             not_(
                 exists().where(
                     TimeBlock.therapist_id == Therapist.id,
-                    _overlaps(TimeBlock.starts_at, TimeBlock.ends_at, w.starts_at, w.ends_at),
+                    _overlaps(TimeBlock.starts_at, TimeBlock.ends_at, away_from, away_until),
                 )
             ),
         )
@@ -483,6 +510,8 @@ def find_pairs(
     therapists = free_therapists(
         session, branch_id, service, w, therapist_id=therapist_id, gender=gender
     )
+    if service.home_service:
+        return [Pair(t.id, None, None) for t in therapists]
     # Single-guest services keep couples space free when a single room will do.
     beds = free_beds(session, branch_id, service, w)
     beds = single_order(beds, busy_rooms(session, branch_id, w))
@@ -513,6 +542,8 @@ def find_couples(
         variant = _variant(session, variant_id)
         plans = [GuestPlan(variant, window_for(variant, variant.service, starts_at))] * 2
     service = plans[0].service
+    if service.home_service:
+        raise NotAvailable("A home service has no couples room: book the guests as Multiple")
     w = union([p.window for p in plans])
 
     spaces: list[tuple[Bed, Bed]] = []
@@ -592,6 +623,7 @@ def find_group(
     if plans is None:
         plans = plan_guests(session, variant_id, starts_at, wishes)
     n = len(wishes)
+    home = plans[0].service.home_service
     t_cache: dict[tuple, list[Therapist]] = {}
     b_cache: dict[tuple, list[Bed]] = {}
 
@@ -608,7 +640,7 @@ def find_group(
             b_cache[key] = single_order(beds, busy_rooms(session, branch_id, p.window))
         return b_cache[key]
 
-    if len({(p.variant.id, p.window) for p in plans}) == 1:
+    if not home and len({(p.variant.id, p.window) for p in plans}) == 1:
         free = len(beds_for(plans[0]))
         if free < n:
             raise NotAvailable(f"Only {free} free bed(s) at that time for {n} guests")
@@ -632,7 +664,7 @@ def find_group(
         options = [
             t
             for t in therapists_for(plans[i])
-            if not clashes(used_t, t.id, w.starts_at, w.ends_at)
+            if not clashes(used_t, t.id, *w.away)
             and (wish.therapist_id is None or t.id == wish.therapist_id)
             and (wish.gender is None or t.gender == wish.gender)
         ]
@@ -650,7 +682,9 @@ def find_group(
             )
         )
         chosen_t[i] = options[0]
-        used_t.append((options[0].id, w.starts_at, w.ends_at))
+        used_t.append((options[0].id, *w.away))
+    if home:
+        return tuple(Pair(chosen_t[i].id, None, None) for i in range(n))
 
     used_b: list[tuple[uuid.UUID, datetime, datetime]] = []
     chosen_b: dict[int, Bed] = {}
@@ -698,7 +732,7 @@ def check_linked_rooms(session: Session, booking: Booking) -> None:
         for r in session.scalars(
             select(Room)
             .join(Bed, Bed.room_id == Room.id)
-            .where(Bed.id.in_({i.bed_id for i in items}))
+            .where(Bed.id.in_({i.bed_id for i in items if i.bed_id}))
         )
     }
     pairs = {frozenset((r.id, r.linked_room_id)) for r in rooms.values() if r.linked_room_id}
@@ -897,6 +931,8 @@ def create_booking(
     booking_id: uuid.UUID | None = None,
     attributes: dict | None = None,
     booking_type: str | None = None,
+    address: str | None = None,
+    transport_fee: Decimal = Decimal(0),
 ) -> Booking:
     """Insert a booking with one item per guest, atomically.
 
@@ -927,6 +963,16 @@ def create_booking(
     )
     check_plans(plans, kind)
     check_couple_space(session, kind, [g.pair for g in guests])
+    home = plans[0].service.home_service
+    address = (address or "").strip() or None
+    if home and not address:
+        raise ValueError("Enter the client's address for a home service")
+    if transport_fee < 0 or (transport_fee and not home):
+        raise ValueError("A transport fee is only for a home service")
+    if home and any(g.pair.bed_id for g in guests):
+        raise ValueError("A home service has no room or bed")
+    if not home and any(g.pair.bed_id is None for g in guests):
+        raise ValueError("Choose a bed for every guest")
     w = union([p.window for p in plans])
     charges = charges_for(
         session,
@@ -946,9 +992,15 @@ def create_booking(
         status=status,
         booking_type=kind,
         notes=notes,
+        address=address if home else None,
+        transport_fee=transport_fee if home else Decimal(0),
         created_by=user_id,
         attributes=attributes or {},
     )
+    if home:
+        client = session.get(Client, client_id)
+        if client is not None and client.address != address:
+            client.address = address  # remembered for the next home service
     for n, (g, plan, (item_price, at_member)) in enumerate(
         zip(guests, plans, charges, strict=True)
     ):
@@ -962,6 +1014,7 @@ def create_booking(
                 service_variant_id=plan.variant.id,
                 therapist_id=g.pair.therapist_id,
                 bed_id=g.pair.bed_id,
+                travel_min=gw.travel_min,
                 starts_at=gw.starts_at,
                 ends_at=gw.ends_at,
                 blocked_from=gw.blocked_from,
@@ -1233,7 +1286,7 @@ def reschedule(
     first = _variant(session, wishes[0].variant_id)
     # The booking keeps its type: a couple stays side by side, a group stays a group.
     check_guest_count(first.service, len(items), booking.booking_type)
-    current = [Pair(i.therapist_id, i.bed_id, i.bed.room_id) for i in items]
+    current = [Pair(i.therapist_id, i.bed_id, i.bed.room_id if i.bed else None) for i in items]
     before = {
         "starts_at": old_start.isoformat(),
         "variant_id": str(old_variants[0]),
@@ -1276,6 +1329,7 @@ def reschedule(
                 w = plan.window
                 item.therapist_id = pair.therapist_id
                 item.bed_id = pair.bed_id
+                item.travel_min = w.travel_min
                 item.service_variant_id = plan.variant.id
                 item.starts_at, item.ends_at = w.starts_at, w.ends_at
                 item.blocked_from, item.blocked_until = w.blocked_from, w.blocked_until
@@ -1354,6 +1408,7 @@ def resolve_conflict(
                 w = plan.window
                 item.therapist_id = pair.therapist_id
                 item.bed_id = pair.bed_id
+                item.travel_min = w.travel_min
                 item.starts_at, item.ends_at = w.starts_at, w.ends_at
                 item.blocked_from, item.blocked_until = w.blocked_from, w.blocked_until
                 item.status = to

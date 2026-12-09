@@ -17,7 +17,7 @@ from typing import Annotated, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, HTTPException, Query
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -468,6 +468,18 @@ class ServiceIn(BaseModel):
     buffer_after_min: int = Field(default=20, ge=0, le=120)
     guest_count: Literal[1, 2] = 1
     active: bool = True
+    home_service: bool = Field(
+        default=False, description="Done at the client's place: a therapist only, no room"
+    )
+    travel_min: int = Field(
+        default=60, ge=0, le=240, description="Home service: therapist away before and after"
+    )
+
+    @model_validator(mode="after")
+    def _home_is_single(self):
+        if self.home_service and self.guest_count != 1:
+            raise ValueError("A home service is for one guest (book several guests for more)")
+        return self
 
 
 class ServiceOut(Out):
@@ -483,6 +495,8 @@ class ServiceOut(Out):
     placeholder: bool = Field(
         default=False, description="The hidden 'Service to be chosen' (time slot only)"
     )
+    home_service: bool = False
+    travel_min: int = 60
     variants: list[VariantOut]
 
 
@@ -544,6 +558,7 @@ class PriceOut(BaseModel):
     service_id: uuid.UUID
     service_name: str
     placeholder: bool = Field(default=False, description="Time slot only; service chosen later")
+    home_service: bool = Field(default=False, description="Done at the client's place")
     variant_id: uuid.UUID
     variant_label: str
     default_price: Decimal
@@ -586,6 +601,7 @@ def list_prices(ctx: StaffSession, branch_id: uuid.UUID) -> list[PriceOut]:
                 service_id=svc.id,
                 service_name=svc.name,
                 placeholder=svc.placeholder,
+                home_service=svc.home_service,
                 variant_id=v.id,
                 variant_label=v.label,
                 default_price=v.default_price,

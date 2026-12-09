@@ -38,6 +38,7 @@ backup prints the restored `alembic_version`, see [[Deployment]].
 | 0019 | `0019_addons.py` | `addons`, `branch_addon_prices`, `booking_item_addons` (see [[Add-ons]]) |
 | 0020 | `0020_service_to_be_chosen.py` | `services.placeholder` + one "Service to be chosen" service (60/90/120 min, ₱0) per tenant for time-slot-only reservations |
 | 0021 | `0021_deposits.py` | `payments.deposit`, `refunded_at`, `refunded_by`; `fund_transactions.payment_id` (deposit refunds, see [[Payments and Discounts]]) |
+| 0022 | `0022_home_service.py` | `services.home_service`, `travel_min`; `bookings.address`, `transport_fee`; `clients.address`; `booking_items.bed_id` nullable + `travel_min`; `serving` now kept by a trigger (includes travel) |
 
 ## Writing a new migration
 

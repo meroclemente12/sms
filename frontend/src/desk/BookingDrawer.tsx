@@ -186,7 +186,13 @@ export default function BookingDrawer({
                   {i.preferred_gender && <span className="tag">{i.preferred_gender} preferred</span>}
                   <br />
                   <span className="muted">
-                    {i.room_name} · {i.bed_label}
+                    {i.bed_id ? (
+                      <>
+                        {i.room_name} · {i.bed_label}
+                      </>
+                    ) : (
+                      <>Home service · away {i.travel_min ?? 0} min before and after for travel</>
+                    )}
                   </span>
                   <ItemAddons
                     booking={b}
@@ -212,6 +218,7 @@ export default function BookingDrawer({
                 </span>
               )}
               {b.discount && <span className="tag">{b.discount.code}</span>}
+              {Number(b.transport_fee ?? 0) > 0 && <span className="muted"> · incl. transport {peso(b.transport_fee!)}</span>}
               {b.amount_paid !== null && <span className="muted"> · paid {peso(b.amount_paid)}</span>}
             </dd>
             <dt>Client</dt>
@@ -222,6 +229,12 @@ export default function BookingDrawer({
               {b.client.allergies && <p className="allergy">Allergies: {b.client.allergies}</p>}
               {b.client.notes && <p className="muted small">{b.client.notes}</p>}
             </dd>
+            {b.home_service && (
+              <>
+                <dt>Address</dt>
+                <dd>{b.address}</dd>
+              </>
+            )}
             {b.notes && (
               <>
                 <dt>Notes</dt>
@@ -267,7 +280,7 @@ export default function BookingDrawer({
               {MOVABLE.includes(b.status) && <button onClick={() => setMode('swap')}>Change therapist, room or service</button>}
               {MOVABLE.includes(b.status) && <button onClick={() => setMode('move')}>Change time</button>}
               {b.status !== 'cancelled' && b.status !== 'conflict' && (
-                <button onClick={() => setMode('edit')}>Edit notes or channel</button>
+                <button onClick={() => setMode('edit')}>{b.home_service ? 'Edit address, notes or channel' : 'Edit notes or channel'}</button>
               )}
               {(b.status === 'booked' || b.status === 'confirmed' || b.status === 'checked_in') && (
                 <button className="danger" onClick={() => setMode('cancel')}>
@@ -389,9 +402,22 @@ function EditForm({ booking, onBack, onSaved }: { booking: Booking; onBack: () =
   const channels = useLoad(() => api<Channel[]>('/channels'), [])
   const [channelId, setChannelId] = useState(booking.channel_id)
   const [notes, setNotes] = useState(booking.notes ?? '')
+  const [address, setAddress] = useState(booking.address ?? '')
+  const [fee, setFee] = useState(String(Number(booking.transport_fee ?? 0) || ''))
+  const home = Boolean(booking.home_service)
   const { busy, error, run } = useAction()
   return (
     <div className="inline-form column">
+      {home && (
+        <>
+          <Field label="Client's address">
+            <textarea rows={2} value={address} onChange={(e) => setAddress(e.target.value)} />
+          </Field>
+          <Field label="Transport fee (₱, optional)">
+            <input type="number" min="0" step="1" value={fee} onChange={(e) => setFee(e.target.value)} />
+          </Field>
+        </>
+      )}
       <Field label="Booking channel">
         <select value={channelId} onChange={(e) => setChannelId(e.target.value)}>
           {(channels.data ?? []).filter((c) => c.active || c.id === channelId).map((c) => (
@@ -407,10 +433,16 @@ function EditForm({ booking, onBack, onSaved }: { booking: Booking; onBack: () =
       <div className="form-actions">
         <button
           className="primary"
-          disabled={busy}
+          disabled={busy || (home && !address.trim())}
           onClick={() =>
             void run(async () =>
-              onSaved(await editBooking(booking, { channel_id: channelId, notes: notes.trim() || null })),
+              onSaved(
+                await editBooking(booking, {
+                  channel_id: channelId,
+                  notes: notes.trim() || null,
+                  ...(home ? { address: address.trim(), transport_fee: String(Number(fee) || 0) } : {}),
+                }),
+              ),
             )
           }
         >
@@ -458,7 +490,9 @@ function SwapForm({
   const guestsOf = (serviceId: string) => setup.data?.services.find((x) => x.id === serviceId)?.guest_count ?? 1
   // A couples service is one service for both guests: it is not changed guest by guest.
   const couplesService = guestsOf(booking.service_id) === 2
-  const menu = prices.filter((p) => !p.placeholder && guestsOf(p.service_id) === 1)
+  // A home service changes only to another home service, and a spa service to a spa one.
+  const home = Boolean(booking.home_service)
+  const menu = prices.filter((p) => !p.placeholder && guestsOf(p.service_id) === 1 && Boolean(p.home_service) === home)
   const changed = picked.some(
     (p, n) => p.therapistId !== booking.items[n].therapist_id || p.roomId !== booking.items[n].room_id || p.variantId !== variantOf(booking.items[n]),
   )
@@ -542,9 +576,9 @@ function SwapForm({
                     ))}
                   </select>
                 </Field>
-                {!couple && setup.data!.rooms.length > 0 && (
+                {!couple && !home && setup.data!.rooms.length > 0 && (
                   <Field label="Room">
-                    <select value={picked[n].roomId} onChange={(e) => set(n, { roomId: e.target.value })}>
+                    <select value={picked[n].roomId ?? ''} onChange={(e) => set(n, { roomId: e.target.value })}>
                       {setup.data!.rooms.map((r) => (
                         <option key={r.id} value={r.id}>
                           {r.name}

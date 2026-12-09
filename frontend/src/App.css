@@ -2436,3 +2436,18 @@ button.att-button.has-files {
   font-weight: 600;
   padding: 0 4px;
 }
+
+/* Home service: the therapist's travel there and back on the board. */
+.travel {
+  position: absolute;
+  left: 3px;
+  right: 3px;
+  background: repeating-linear-gradient(-45deg, #e8eef8, #e8eef8 4px, transparent 4px, transparent 8px);
+  border: 1px dashed #9db3d6;
+  border-radius: 6px;
+  pointer-events: none;
+}
+.tag.home-tag {
+  background: #e6effa;
+  color: #1f4f8a;
+}

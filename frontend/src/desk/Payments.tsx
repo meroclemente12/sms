@@ -294,7 +294,7 @@ export function BookingPayments({ booking, tz, onChanged }: { booking: Booking; 
   return (
     <section className="booking-payments">
       <h3>Payments</h3>
-      {booking.payments.length === 0 && <p className="muted small">No payment logged.</p>}
+      {booking.payments.length === 0 && !beforeVisit(booking) && <p className="muted small">No payment logged.</p>}
       <ul className="pay-list">
         {booking.payments.map((p) => (
           <li key={p.id} className={p.status === 'flagged' ? 'flagged' : ''}>

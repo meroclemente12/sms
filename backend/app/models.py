@@ -263,6 +263,10 @@ class Service(TimestampMixin, Base):
     # The hidden "Service to be chosen" (one per spa): holds a time slot with any therapist;
     # the real service is chosen at check-in.
     placeholder: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    # Done at the client's place: holds a therapist only (no room or bed), who is also
+    # away travel_min before and after.
+    home_service: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    travel_min: Mapped[int] = mapped_column(Integer, default=60, server_default="60")
 
     variants: Mapped[list[ServiceVariant]] = relationship(back_populates="service")
 
@@ -418,6 +422,8 @@ class Client(TimestampMixin, Base):
     gender: Mapped[str | None] = mapped_column(String(10))
     notes: Mapped[str | None] = mapped_column(Text)
     allergies: Mapped[str | None] = mapped_column(Text)
+    # Last address used for a home service.
+    address: Mapped[str | None] = mapped_column(Text)
     # Set when the client joins the membership program (the number on their card).
     membership_no: Mapped[str | None] = mapped_column(String(30))
     # Last day the membership is good for. Empty = no end date.
@@ -512,6 +518,11 @@ class Booking(TimestampMixin, Base):
         String(10), default=BookingType.single, server_default=BookingType.single.value
     )
     notes: Mapped[str | None] = mapped_column(Text)
+    # Home service: where the therapist goes, and a fee added to the bill (no commission).
+    address: Mapped[str | None] = mapped_column(Text)
+    transport_fee: Mapped[Decimal] = mapped_column(
+        Numeric(10, 2), default=Decimal(0), server_default="0"
+    )
     created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
 
     # Guests in order: the client who booked first, then guest 2, 3...
@@ -552,7 +563,11 @@ class BookingItem(TimestampMixin, Base):
     position: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     service_variant_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("service_variants.id"))
     therapist_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("therapists.id"), index=True)
-    bed_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("beds.id"), index=True)
+    # Empty for a home service (no room or bed).
+    bed_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("beds.id"), index=True)
+    # Home service: the therapist is away this long before and after (in ``serving``,
+    # which a trigger keeps as the therapist's busy time).
+    travel_min: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     ends_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     blocked_from: Mapped[datetime] = mapped_column(DateTime(timezone=True))
@@ -568,7 +583,7 @@ class BookingItem(TimestampMixin, Base):
     at_member_price: Mapped[bool] = mapped_column(Boolean, default=False)
 
     booking: Mapped[Booking] = relationship(back_populates="items")
-    bed: Mapped[Bed] = relationship()
+    bed: Mapped[Bed | None] = relationship()
     addons: Mapped[list[BookingItemAddon]] = relationship(
         back_populates="item",
         order_by="(BookingItemAddon.created_at, BookingItemAddon.id)",

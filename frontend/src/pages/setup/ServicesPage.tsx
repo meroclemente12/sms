@@ -27,6 +27,8 @@ function ServiceForm({ initial, bedTypes, onDone }: { initial?: Service; bedType
   const [before, setBefore] = useState(initial?.buffer_before_min ?? 0)
   const [after, setAfter] = useState(initial?.buffer_after_min ?? 20)
   const [couples, setCouples] = useState(initial?.guest_count === 2)
+  const [home, setHome] = useState(initial?.home_service ?? false)
+  const [travel, setTravel] = useState(initial?.travel_min ?? 60)
   const [active, setActive] = useState(initial?.active ?? true)
   // A new service is created with its first option in one step.
   const [label, setLabel] = useState('60 min')
@@ -45,7 +47,9 @@ function ServiceForm({ initial, bedTypes, onDone }: { initial?: Service; bedType
       bed_type_id: bedType,
       buffer_before_min: before,
       buffer_after_min: after,
-      guest_count: couples ? 2 : 1,
+      guest_count: couples && !home ? 2 : 1,
+      home_service: home,
+      travel_min: travel,
       active,
     }
     const ok = await run(async () => {
@@ -85,25 +89,37 @@ function ServiceForm({ initial, bedTypes, onDone }: { initial?: Service; bedType
           placeholder="What the service is and what's included"
         />
       </Field>
-      <Field label="Needs bed type">
-        <select value={bedType} onChange={(e) => setBedType(e.target.value)} required>
-          {bedTypes.map((t) => (
-            <option key={t.id} value={t.id}>
-              {t.name}
-            </option>
-          ))}
-        </select>
-      </Field>
-      <Field label="Prep before (min)">
-        <input type="number" min={0} max={120} value={before} onChange={(e) => setBefore(Number(e.target.value))} />
-      </Field>
-      <Field label="Cleanup after (min)">
-        <input type="number" min={0} max={120} value={after} onChange={(e) => setAfter(Number(e.target.value))} />
-      </Field>
       <label className="check">
-        <input type="checkbox" checked={couples} onChange={(e) => setCouples(e.target.checked)} /> Couples service (2
-        guests, couples room)
+        <input type="checkbox" checked={home} onChange={(e) => setHome(e.target.checked)} /> Home service (the therapist goes to
+        the client, no room)
       </label>
+      {home ? (
+        <Field label="Travel each way (min)" hint="The therapist is away this long before and after">
+          <input type="number" min={0} max={240} value={travel} onChange={(e) => setTravel(Number(e.target.value))} />
+        </Field>
+      ) : (
+        <>
+          <Field label="Needs bed type">
+            <select value={bedType} onChange={(e) => setBedType(e.target.value)} required>
+              {bedTypes.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label="Prep before (min)">
+            <input type="number" min={0} max={120} value={before} onChange={(e) => setBefore(Number(e.target.value))} />
+          </Field>
+          <Field label="Cleanup after (min)">
+            <input type="number" min={0} max={120} value={after} onChange={(e) => setAfter(Number(e.target.value))} />
+          </Field>
+          <label className="check">
+            <input type="checkbox" checked={couples} onChange={(e) => setCouples(e.target.checked)} /> Couples service (2
+            guests, couples room)
+          </label>
+        </>
+      )}
       <label className="check">
         <input type="checkbox" checked={active} onChange={(e) => setActive(e.target.checked)} /> Active
       </label>
@@ -336,13 +352,20 @@ function MenuCard({ bedTypes, onChanged }: { bedTypes: BedType[]; onChanged: () 
                 <strong>{s.name}</strong>
                 {s.category && <span className="muted">{s.category}</span>}
                 {s.guest_count === 2 && <span className="pill">Couples</span>}
+                {s.home_service && <span className="pill">Home service</span>}
                 <StatusPill active={s.active} />
                 {isAdmin && <button onClick={() => setEditing(s.id)}>Edit</button>}
               </div>
               {s.description && <p className="service-desc">{s.description}</p>}
               <p className="muted small">
-                {bedTypes.find((t) => t.id === s.bed_type_id)?.name ?? 'Bed'} · {s.buffer_after_min} min cleanup
-                {s.buffer_before_min > 0 && ` · ${s.buffer_before_min} min prep`}
+                {s.home_service ? (
+                  `At the client's place · ${s.travel_min ?? 60} min travel each way`
+                ) : (
+                  <>
+                    {bedTypes.find((t) => t.id === s.bed_type_id)?.name ?? 'Bed'} · {s.buffer_after_min} min cleanup
+                    {s.buffer_before_min > 0 && ` · ${s.buffer_before_min} min prep`}
+                  </>
+                )}
               </p>
               <ul className="variants">
                 {s.variants.map((v) => (

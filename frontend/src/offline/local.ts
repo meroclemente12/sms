@@ -7,7 +7,7 @@ import { getCached } from './cache'
 import { activeOps } from './outbox'
 import { overlay, overlayBooking, clientMatches } from './overlay'
 import { getPack } from './pack'
-import { findSlots } from './scheduler'
+import { findSlots, variantOf } from './scheduler'
 import { MIXED_OFFLINE, mixed } from './mixed'
 import type { Ctx } from './scheduler'
 
@@ -107,6 +107,7 @@ export async function localPost(path: string, json: unknown): Promise<unknown> {
     if (mixed(body.variant_id, body.guests)) throw new Error(MIXED_OFFLINE)
     const pack = await getPack(branchId)
     if (!pack) return undefined
+    if (variantOf(pack, body.variant_id)?.service.home_service) throw new Error('Free times for a home service need the internet.')
     const tz = pack.branch.timezone
     const day = body.after ? businessDayOf(body.after, tz, pack.branch.day_starts_at) : (body.date ?? pack.business_today)
     const ctx: Ctx = { pack, boards: await boardsAround(branchId, day), excludeBookingId: body.exclude_booking_id }

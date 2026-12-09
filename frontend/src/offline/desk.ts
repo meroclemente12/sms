@@ -158,6 +158,9 @@ export interface NewBookingIn {
   notes: string | null
   check_in_now: boolean
   booking_type: BookingType
+  /** Home service only. */
+  address?: string
+  transport_fee?: string
 }
 
 export function createBooking(json: NewBookingIn, client: Client): Promise<Booking> {
@@ -166,6 +169,7 @@ export function createBooking(json: NewBookingIn, client: Client): Promise<Booki
     () => api<Booking>('/bookings', { method: 'POST', json: body }),
     async () => {
       if (mixed(json.variant_id, json.guests)) throw new Error(MIXED_OFFLINE)
+      if (json.address !== undefined) throw new Error('A home service booking needs the internet. Try again when it is back.')
       const pack = await needPack(json.branch_id)
       const t = timesFor(pack, json.variant_id, json.starts_at)
       const couples = t.service.guest_count === 2
@@ -268,7 +272,8 @@ export function moveBooking(
         room_id: json.guests[i]?.room_id ?? null,
         preferred_gender: json.guests[i]?.therapist_id ? null : it.preferred_gender,
       }))
-      const current = booking.items.map((i) => ({ therapist_id: i.therapist_id, bed_id: i.bed_id, room_id: i.room_id }))
+      if (booking.home_service) throw new Error('Changing a home service needs the internet')
+      const current = booking.items.map((i) => ({ therapist_id: i.therapist_id, bed_id: i.bed_id ?? '', room_id: i.room_id ?? '' }))
       const pairs = await pickOffline(booking.branch_id, variantId, json.starts_at, wishes, booking.id, booking.booking_type, current)
       const t = timesFor(pack, variantId, json.starts_at)
       const kind = bookingTypeFor(t.service, booking.items.length, booking.booking_type)
@@ -306,7 +311,10 @@ export function moveBooking(
   )
 }
 
-export function editBooking(booking: Booking, json: { channel_id: string; notes: string | null }): Promise<Booking> {
+export function editBooking(
+  booking: Booking,
+  json: { channel_id: string; notes: string | null; address?: string | null; transport_fee?: string },
+): Promise<Booking> {
   return write(
     () => api<Booking>(`/bookings/${booking.id}`, { method: 'PATCH', json }),
     async () => {

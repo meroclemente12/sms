@@ -283,7 +283,7 @@ export default function Board() {
       if (!b.linked_room_id) continue
       const pair = new Set([b.room_id, b.linked_room_id])
       const holds = board.items.filter(
-        (it) => it.couples && ACTIVE.has(it.status) && it.bed_id !== b.id && pair.has(bedRoom.get(it.bed_id) ?? ''),
+        (it) => it.couples && ACTIVE.has(it.status) && it.bed_id !== b.id && pair.has(bedRoom.get(it.bed_id ?? '') ?? ''),
       )
       // One hold per couples booking, not one per guest.
       const byBooking = new Map(holds.filter((it) => !board.items.some((o) => o.booking_id === it.booking_id && o.bed_id === b.id)).map((it) => [it.booking_id, it]))
@@ -552,7 +552,8 @@ export default function Board() {
                       top={y(it.starts_at)}
                       height={y(it.ends_at) - y(it.starts_at)}
                       cleanup={view === 'beds' ? y(it.blocked_until) - y(it.ends_at) : 0}
-                      sub={view === 'beds' ? names.therapist(it.therapist_id) : names.bed(it.bed_id)}
+                      travel={it.travel_min ? y(it.starts_at) - y(new Date(Date.parse(it.starts_at) - it.travel_min * 60000).toISOString()) : 0}
+                      sub={view === 'beds' ? names.therapist(it.therapist_id) : it.bed_id ? names.bed(it.bed_id) : `Home service · ${it.address ?? ''}`}
                       onOpen={() => setOpenId(it.booking_id)}
                       onDragStart={onDragStart}
                       onDragEnd={() => {
@@ -615,6 +616,7 @@ function BookingBlock({
   top,
   height,
   cleanup,
+  travel = 0,
   sub,
   onOpen,
   onDragStart,
@@ -625,6 +627,8 @@ function BookingBlock({
   top: number
   height: number
   cleanup: number
+  /** Home service: the therapist's travel there and back, in pixels. */
+  travel?: number
   sub: string
   onOpen: () => void
   onDragStart: (e: DragEvent<HTMLButtonElement>, item: BoardItem) => void
@@ -652,6 +656,7 @@ function BookingBlock({
             item.guest_count > 1 && <span className="tag">group of {item.guest_count}</span>
           )}
           {item.therapist_requested && <span className="tag" title="Therapist requested">★</span>}
+          {item.travel_min ? <span className="tag home-tag">home</span> : null}
           {item.has_notes && <span className="tag" title="Has notes">✎</span>}
           {item.status === 'conflict' && <span className="tag clash-tag">clash</span>}
           {item.unsynced && (
@@ -672,6 +677,12 @@ function BookingBlock({
         )}
       </button>
       {cleanup > 0 && <div className="cleanup" style={{ top: top + height, height: cleanup }} title="Cleanup" />}
+      {travel > 0 && (
+        <>
+          <div className="travel" style={{ top: top - travel, height: travel }} title={`Travel to the client (${item.travel_min} min)`} />
+          <div className="travel" style={{ top: top + height, height: travel }} title={`Travel back (${item.travel_min} min)`} />
+        </>
+      )}
     </>
   )
 }

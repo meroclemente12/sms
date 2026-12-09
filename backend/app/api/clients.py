@@ -49,6 +49,7 @@ class ClientIn(BaseModel):
     gender: Literal["female", "male", "other"] | None = None
     notes: str | None = None
     allergies: str | None = None
+    address: str | None = Field(default=None, max_length=500, description="For home service")
 
 
 class ClientOut(BaseModel):
@@ -61,6 +62,7 @@ class ClientOut(BaseModel):
     gender: str | None
     notes: str | None
     allergies: str | None
+    address: str | None = None
     # Enrolled in the membership program (Memberships are sold at the desk).
     membership_no: str | None = None
     member_until: date | None = None
@@ -99,6 +101,8 @@ def _check_duplicate(session, mobile: str | None, own_id: uuid.UUID | None = Non
 
 def _clean(body: ClientIn) -> dict:
     data = body.model_dump(exclude={"id"})
+    if "address" not in body.model_fields_set:
+        data.pop("address")  # older screens don't send it: keep what is saved
     for k, v in data.items():
         if isinstance(v, str):
             data[k] = v.strip() or None

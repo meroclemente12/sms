@@ -153,6 +153,25 @@ the slot.
 Check-out is `POST /bookings/{id}/status/completed` with the payment lines in the body
 (see [[Payments and Discounts]]). Walk-ins are booked from now and checked in at once.
 
+## Home service
+
+A service flagged `services.home_service` is done at the client's place (Setup ›
+Services › "Home service", with `travel_min`, default 60). Such a booking:
+
+- holds a **therapist only**: `booking_items.bed_id` is empty, no room or cleanup;
+- keeps the therapist away `travel_min` before and after. `booking_items.serving` (the
+  therapist's busy range that the `no_overlap_therapist_id` exclusion constraint guards)
+  is kept by the trigger `booking_item_serving` as
+  `tstzrange(starts_at - travel, ends_at + travel)` (migration 0022; it used to be a
+  generated column). The search (`free_therapists`) uses the same range both ways, so a
+  spa booking can't land in a home visit's travel and vice versa;
+- needs `bookings.address` (also saved to `clients.address` for next time) and may have
+  `bookings.transport_fee`, added to the total, with no commission and not in weekly sales;
+- can be one guest or Multiple (one therapist each), never Couple, never mixed with spa
+  services, and never a walk-in. It can't be booked, moved or searched offline.
+
+The board shows travel as dashed bands before and after the block (Therapists view).
+
 ## Reservations without a service (time slot only)
 
 Some callers only want to hold a time. Every tenant has one hidden service flagged
