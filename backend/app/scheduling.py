@@ -22,7 +22,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from decimal import ROUND_DOWN, Decimal
 from itertools import combinations, product
@@ -79,8 +79,11 @@ class Pair:
     room_id: uuid.UUID
 
 
-def window_for(variant: ServiceVariant, service: Service, starts_at: datetime) -> Window:
-    ends_at = starts_at + timedelta(minutes=variant.duration_min)
+def window_for(
+    variant: ServiceVariant, service: Service, starts_at: datetime, extra_min: int = 0
+) -> Window:
+    """The service's time from ``starts_at``; ``extra_min`` (add-ons) makes it longer."""
+    ends_at = starts_at + timedelta(minutes=variant.duration_min + extra_min)
     return Window(
         starts_at=starts_at,
         ends_at=ends_at,
@@ -91,6 +94,62 @@ def window_for(variant: ServiceVariant, service: Service, starts_at: datetime) -
 
 def _overlaps(col_from, col_until, start: datetime, end: datetime):
     return and_(col_from < end, col_until > start)
+
+
+def union(windows: list[Window]) -> Window:
+    """One window covering them all (a couple's shared space)."""
+    return Window(
+        starts_at=min(w.starts_at for w in windows),
+        ends_at=max(w.ends_at for w in windows),
+        blocked_from=min(w.blocked_from for w in windows),
+        blocked_until=max(w.blocked_until for w in windows),
+    )
+
+
+@dataclass(frozen=True)
+class GuestPlan:
+    """One guest's service and time: their own option (or the booking's), start and end."""
+
+    variant: ServiceVariant
+    window: Window
+
+    @property
+    def service(self) -> Service:
+        return self.variant.service
+
+
+def _variant(session: Session, variant_id: uuid.UUID) -> ServiceVariant:
+    variant = session.get(ServiceVariant, variant_id)
+    if variant is None or not variant.active:
+        raise NotAvailable("Unknown service")
+    return variant
+
+
+def plan_guests(
+    session: Session, variant_id: uuid.UUID, starts_at: datetime, wishes: list[GuestWish]
+) -> list[GuestPlan]:
+    """Each guest's service and window. A guest may have their own service (``variant_id``),
+    start a little later (``offset_min``) or run longer for add-ons (``extra_min``)."""
+    plans = []
+    for w in wishes:
+        if w.offset_min < 0 or w.extra_min < 0:
+            raise ValueError("A guest cannot start before the booking or run negative time")
+        v = _variant(session, w.variant_id or variant_id)
+        start = starts_at + timedelta(minutes=w.offset_min)
+        plans.append(GuestPlan(v, window_for(v, v.service, start, w.extra_min)))
+    return plans
+
+
+def check_plans(plans: list[GuestPlan], kind: str) -> None:
+    """Mixed services and times fit the booking type."""
+    couples = [p for p in plans if p.service.guest_count == 2]
+    if couples and len({p.variant.id for p in plans}) > 1:
+        raise ValueError(f"{couples[0].service.name} is one service for both guests")
+    if kind == BookingType.couple:
+        if len({p.window.starts_at for p in plans}) > 1:
+            raise ValueError("A couple starts together")
+        if len({p.service.bed_type_id for p in plans}) > 1:
+            raise ValueError("Those services need different beds: book them as Multiple")
 
 
 def branch_prices(
@@ -356,13 +415,12 @@ def find_pairs(
     *,
     therapist_id: uuid.UUID | None = None,
     gender: str | None = None,
+    extra_min: int = 0,
 ) -> list[Pair]:
     """Valid (therapist, bed) pairs for a one-guest service, best first."""
-    variant = session.get(ServiceVariant, variant_id)
-    if variant is None or not variant.active:
-        raise NotAvailable("Unknown service")
+    variant = _variant(session, variant_id)
     service = variant.service
-    w = window_for(variant, service, starts_at)
+    w = window_for(variant, service, starts_at, extra_min)
     therapists = free_therapists(
         session, branch_id, service, w, therapist_id=therapist_id, gender=gender
     )
@@ -383,18 +441,20 @@ def find_couples(
     bed_ids: tuple[uuid.UUID | None, uuid.UUID | None] = (None, None),
     room_ids: tuple[uuid.UUID | None, uuid.UUID | None] = (None, None),
     prefer: list[Pair] | None = None,
+    plans: list[GuestPlan] | None = None,
 ) -> tuple[Pair, Pair]:
     """Two therapists and two beds, same start and end: in one couples room, or else in
     two linked rooms joined into one. Works for any service: a couples service, or a
     one-guest service booked for a couple.
 
     ``bed_ids`` are beds the desk chose (offline, or on the board); ``prefer`` keeps a
-    moved booking where it is when it still fits."""
-    variant = session.get(ServiceVariant, variant_id)
-    if variant is None or not variant.active:
-        raise NotAvailable("Unknown service")
-    service = variant.service
-    w = window_for(variant, service, starts_at)
+    moved booking where it is when it still fits. ``plans`` give each guest their own
+    service and length (same start); the room is held for the longer of the two."""
+    if plans is None:
+        variant = _variant(session, variant_id)
+        plans = [GuestPlan(variant, window_for(variant, variant.service, starts_at))] * 2
+    service = plans[0].service
+    w = union([p.window for p in plans])
 
     spaces: list[tuple[Bed, Bed]] = []
     for a, b in couple_spaces(session, branch_id, service, w):
@@ -421,10 +481,20 @@ def find_couples(
     first_bed, second_bed = spaces[0]
 
     first = free_therapists(
-        session, branch_id, service, w, therapist_id=therapist_ids[0], gender=genders[0]
+        session,
+        branch_id,
+        plans[0].service,
+        plans[0].window,
+        therapist_id=therapist_ids[0],
+        gender=genders[0],
     )
     second = free_therapists(
-        session, branch_id, service, w, therapist_id=therapist_ids[1], gender=genders[1]
+        session,
+        branch_id,
+        plans[1].service,
+        plans[1].window,
+        therapist_id=therapist_ids[1],
+        gender=genders[1],
     )
     if prefer and len(prefer) == 2:
         first.sort(key=lambda t: t.id != prefer[0].therapist_id)
@@ -450,28 +520,45 @@ def find_group(
     wishes: list[GuestWish],
     *,
     prefer: list[Pair] | None = None,
+    plans: list[GuestPlan] | None = None,
 ) -> tuple[Pair, ...]:
-    """A therapist and a bed for every guest of a group, all starting together.
+    """A therapist and a bed for every guest of a group.
 
-    For a one-guest service booked for several people (a family, a barkada). Each guest
-    gets their own therapist and bed; wishes such as "2 male, 1 female, rest any" are
-    honoured. The most specific wishes are served first (a named therapist, then a gender,
-    then anyone), so the "any" guests take whoever is left.
+    For several people (a family, a barkada). Each guest gets their own therapist and bed;
+    wishes such as "2 male, 1 female, rest any" are honoured. The most specific wishes are
+    served first (a named therapist, then a gender, then anyone), so the "any" guests take
+    whoever is left. Guests may have their own service and start time (``plans``); two
+    guests share a therapist or bed only if their times do not overlap.
     """
-    variant = session.get(ServiceVariant, variant_id)
-    if variant is None or not variant.active:
-        raise NotAvailable("Unknown service")
-    service = variant.service
-    w = window_for(variant, service, starts_at)
-    therapists = free_therapists(session, branch_id, service, w)
-    beds = free_beds(session, branch_id, service, w)
-    beds = single_order(beds, busy_rooms(session, branch_id, w))
+    if plans is None:
+        plans = plan_guests(session, variant_id, starts_at, wishes)
     n = len(wishes)
-    if len(beds) < n:
-        raise NotAvailable(f"Only {len(beds)} free bed(s) at that time for {n} guests")
+    t_cache: dict[tuple, list[Therapist]] = {}
+    b_cache: dict[tuple, list[Bed]] = {}
+
+    def therapists_for(p: GuestPlan) -> list[Therapist]:
+        key = (p.service.id, p.window.starts_at, p.window.ends_at)
+        if key not in t_cache:
+            t_cache[key] = free_therapists(session, branch_id, p.service, p.window)
+        return t_cache[key]
+
+    def beds_for(p: GuestPlan) -> list[Bed]:
+        key = (p.service.bed_type_id, p.window.blocked_from, p.window.blocked_until)
+        if key not in b_cache:
+            beds = free_beds(session, branch_id, p.service, p.window)
+            b_cache[key] = single_order(beds, busy_rooms(session, branch_id, p.window))
+        return b_cache[key]
+
+    if len({(p.variant.id, p.window) for p in plans}) == 1:
+        free = len(beds_for(plans[0]))
+        if free < n:
+            raise NotAvailable(f"Only {free} free bed(s) at that time for {n} guests")
 
     def preferred(i: int) -> Pair | None:
         return prefer[i] if prefer and i < len(prefer) else None
+
+    def clashes(used: list[tuple[uuid.UUID, datetime, datetime]], rid, start, end) -> bool:
+        return any(u == rid and s < end and e > start for u, s, e in used)
 
     order = sorted(
         range(n), key=lambda i: (wishes[i].therapist_id is None, wishes[i].gender is None)
@@ -479,14 +566,14 @@ def find_group(
     # A therapist a guest asked for (or already has, when moving) is kept for that guest.
     claimed = {wishes[i].therapist_id for i in range(n) if wishes[i].therapist_id}
     claimed |= {p.therapist_id for i in range(n) if (p := preferred(i))}
-    used_t: set[uuid.UUID] = set()
+    used_t: list[tuple[uuid.UUID, datetime, datetime]] = []
     chosen_t: dict[int, Therapist] = {}
     for i in order:
-        wish, mine = wishes[i], preferred(i)
+        wish, mine, w = wishes[i], preferred(i), plans[i].window
         options = [
             t
-            for t in therapists
-            if t.id not in used_t
+            for t in therapists_for(plans[i])
+            if not clashes(used_t, t.id, w.starts_at, w.ends_at)
             and (wish.therapist_id is None or t.id == wish.therapist_id)
             and (wish.gender is None or t.gender == wish.gender)
         ]
@@ -504,9 +591,9 @@ def find_group(
             )
         )
         chosen_t[i] = options[0]
-        used_t.add(options[0].id)
+        used_t.append((options[0].id, w.starts_at, w.ends_at))
 
-    used_b: set[uuid.UUID] = set()
+    used_b: list[tuple[uuid.UUID, datetime, datetime]] = []
     chosen_b: dict[int, Bed] = {}
     bed_order = sorted(
         range(n), key=lambda i: (wishes[i].bed_id is None, wishes[i].room_id is None)
@@ -514,12 +601,18 @@ def find_group(
     claimed_b = {wishes[i].bed_id for i in range(n) if wishes[i].bed_id}
     claimed_b |= {p.bed_id for i in range(n) if (p := preferred(i))}
     for i in bed_order:
-        wish, mine = wishes[i], preferred(i)
-        options = [b for b in beds if b.id not in used_b and wish.fits(b)]
+        wish, mine, w = wishes[i], preferred(i), plans[i].window
+        options = [
+            b
+            for b in beds_for(plans[i])
+            if not clashes(used_b, b.id, w.blocked_from, w.blocked_until) and wish.fits(b)
+        ]
         if not options:
             if wish.bed_id:
                 raise NotAvailable("The requested bed is not free at that time")
-            raise NotAvailable("The requested room is not free at that time")
+            if wish.room_id:
+                raise NotAvailable("The requested room is not free at that time")
+            raise NotAvailable(f"Not enough free beds for {n} guests")
         options.sort(
             key=lambda b: (
                 not (mine and b.id == mine.bed_id),
@@ -527,7 +620,7 @@ def find_group(
             )
         )
         chosen_b[i] = options[0]
-        used_b.add(options[0].id)
+        used_b.append((options[0].id, w.blocked_from, w.blocked_until))
     return tuple(Pair(chosen_t[i].id, chosen_b[i].id, chosen_b[i].room_id) for i in range(n))
 
 
@@ -648,6 +741,32 @@ def guest_charges(
     return [(member_price if f else price, f) for f in flags]
 
 
+def charges_for(
+    session: Session,
+    branch_id: uuid.UUID,
+    variants: list[ServiceVariant],
+    client_id: uuid.UUID,
+    guest_client_ids: list[uuid.UUID | None],
+    starts_at: datetime,
+) -> list[tuple[Decimal, bool]]:
+    """(price, at member price) per guest when guests may have different services.
+
+    A couples service is one price for both (``guest_charges``). Otherwise each guest pays
+    their own service's price, or its member price if they are a member and it has one."""
+    if len({v.id for v in variants}) == 1:
+        return guest_charges(
+            session, branch_id, variants[0], client_id, guest_client_ids, starts_at
+        )
+    day = business_date(session.get(Branch, branch_id), starts_at)
+    flags = member_flags(session, variants[0].service, client_id, guest_client_ids, day)
+    out: list[tuple[Decimal, bool]] = []
+    for v, flag in zip(variants, flags, strict=True):
+        price, member_price = branch_prices(session, branch_id, v)
+        at_member = flag and member_price is not None
+        out.append((member_price if at_member else price, at_member))
+    return out
+
+
 def booking_type_for(service: Service, guests: int, booking_type: str | None = None) -> str:
     """The booking's type: the one the desk chose, else what the guests and service say
     (a couples service is a couple, several guests a group, one guest single)."""
@@ -696,6 +815,9 @@ class GuestRequest:
     guest_name: str | None = None
     therapist_requested: bool = False
     preferred_gender: str | None = None
+    # This guest's own service option and how many minutes after the booking they start.
+    variant_id: uuid.UUID | None = None
+    offset_min: int = 0
 
 
 def create_booking(
@@ -727,10 +849,22 @@ def create_booking(
     service = variant.service
     kind = booking_type_for(service, len(guests), booking_type)
     check_guest_count(service, len(guests), kind)
+    plans = plan_guests(
+        session,
+        variant_id,
+        starts_at,
+        [GuestWish(variant_id=g.variant_id, offset_min=g.offset_min) for g in guests],
+    )
+    check_plans(plans, kind)
     check_couple_space(session, kind, [g.pair for g in guests])
-    w = window_for(variant, service, starts_at)
-    charges = guest_charges(
-        session, branch_id, variant, client_id, [g.guest_client_id for g in guests], w.starts_at
+    w = union([p.window for p in plans])
+    charges = charges_for(
+        session,
+        branch_id,
+        [p.variant for p in plans],
+        client_id,
+        [g.guest_client_id for g in guests],
+        w.starts_at,
     )
 
     booking = Booking(
@@ -745,19 +879,23 @@ def create_booking(
         created_by=user_id,
         attributes=attributes or {},
     )
-    for g, (item_price, at_member) in zip(guests, charges, strict=True):
+    for n, (g, plan, (item_price, at_member)) in enumerate(
+        zip(guests, plans, charges, strict=True)
+    ):
+        gw = plan.window
         booking.items.append(
             BookingItem(
                 tenant_id=tenant_id,
+                position=n,
                 guest_client_id=g.guest_client_id,
                 guest_name=g.guest_name,
-                service_variant_id=variant.id,
+                service_variant_id=plan.variant.id,
                 therapist_id=g.pair.therapist_id,
                 bed_id=g.pair.bed_id,
-                starts_at=w.starts_at,
-                ends_at=w.ends_at,
-                blocked_from=w.blocked_from,
-                blocked_until=w.blocked_until,
+                starts_at=gw.starts_at,
+                ends_at=gw.ends_at,
+                blocked_from=gw.blocked_from,
+                blocked_until=gw.blocked_until,
                 price=item_price,
                 at_member_price=at_member,
                 status=status,
@@ -799,6 +937,11 @@ class GuestWish:
     gender: str | None = None
     bed_id: uuid.UUID | None = None
     room_id: uuid.UUID | None = None
+    # This guest's own service option (default: the booking's), how many minutes after
+    # the booking's start they begin, and extra minutes after the service (add-ons).
+    variant_id: uuid.UUID | None = None
+    offset_min: int = 0
+    extra_min: int = 0
 
     def fits(self, bed: Bed | Pair) -> bool:
         """The bed (or pair) is in the room and is the bed the desk asked for, if any."""
@@ -825,13 +968,15 @@ def pick_pairs(
     ``booking_type`` (single, couple, group) decides the rooms; left out, it follows the
     guests and service.
     """
-    variant = session.get(ServiceVariant, variant_id)
-    if variant is None or not variant.active:
-        raise NotAvailable("Unknown service")
+    variant = _variant(session, variant_id)
     kind = booking_type_for(variant.service, len(wishes), booking_type)
     check_guest_count(variant.service, len(wishes), kind)
+    plans = plan_guests(session, variant_id, starts_at, wishes)
+    check_plans(plans, kind)
     if kind == BookingType.group:
-        return find_group(session, branch_id, variant_id, starts_at, wishes, prefer=prefer)
+        return find_group(
+            session, branch_id, variant_id, starts_at, wishes, prefer=prefer, plans=plans
+        )
     if kind == BookingType.couple:
         w1, w2 = wishes
         return find_couples(
@@ -844,15 +989,17 @@ def pick_pairs(
             bed_ids=(w1.bed_id, w2.bed_id),
             room_ids=(w1.room_id, w2.room_id),
             prefer=prefer,
+            plans=plans,
         )
-    wish = wishes[0]
+    wish, plan = wishes[0], plans[0]
     pairs = find_pairs(
         session,
         branch_id,
-        variant_id,
-        starts_at,
+        plan.variant.id,
+        plan.window.starts_at,
         therapist_id=wish.therapist_id,
         gender=wish.gender,
+        extra_min=wish.extra_min,
     )
     pairs = [p for p in pairs if wish.fits(p)]
     if not pairs:
@@ -885,15 +1032,18 @@ def find_slots(
 ) -> list[Slot]:
     """Start times from ``after`` (rounded up to the step) whose service ends by ``until``,
     each with the best pairs, earliest first."""
-    variant = session.get(ServiceVariant, variant_id)
-    if variant is None or not variant.active:
-        raise NotAvailable("Unknown service")
-    branch_price(session, branch_id, variant)  # refuses services the branch does not offer
-    check_guest_count(variant.service, len(wishes), booking_type)  # a wrong ask is no slot
+    variant = _variant(session, variant_id)
+    kind = booking_type_for(variant.service, len(wishes), booking_type)
+    check_guest_count(variant.service, len(wishes), kind)  # a wrong ask is no slot
+    plans = plan_guests(session, variant_id, after, wishes)
+    check_plans(plans, kind)
+    for v in {p.variant.id: p.variant for p in plans}.values():
+        branch_price(session, branch_id, v)  # refuses services the branch does not offer
     step = timedelta(minutes=step_min)
     epoch = datetime(2000, 1, 1, tzinfo=after.tzinfo)
     t = epoch + -((epoch - after) // step) * step  # ceil to the step
-    duration = timedelta(minutes=variant.duration_min)
+    # The last guest to finish must be done by closing time.
+    duration = max(p.window.ends_at for p in plans) - after
     out: list[Slot] = []
     while t + duration <= until and len(out) < limit:
         try:
@@ -935,6 +1085,38 @@ def without_booking(session: Session, booking: Booking) -> Iterator[dict]:
         nested.rollback()
 
 
+def layout(session: Session, items: list[BookingItem]) -> tuple[datetime, list[GuestWish]]:
+    """A booking's start and, per item, its service, start offset and extra (add-on)
+    minutes, so it can be searched or moved as it is."""
+    start = min(i.starts_at for i in items)
+    out = []
+    for i in items:
+        v = session.get(ServiceVariant, i.service_variant_id)
+        minutes = int((i.ends_at - i.starts_at).total_seconds() // 60)
+        out.append(
+            GuestWish(
+                variant_id=v.id,
+                offset_min=int((i.starts_at - start).total_seconds() // 60),
+                extra_min=max(0, minutes - v.duration_min),
+            )
+        )
+    return start, out
+
+
+def _with_layout(wish: GuestWish, lay: GuestWish, variant_id: uuid.UUID | None) -> GuestWish:
+    """The desk's wish for a guest, keeping the guest's own service, offset and add-on
+    time unless the wish (or a new booking-wide option) changes them."""
+    return GuestWish(
+        therapist_id=wish.therapist_id,
+        gender=wish.gender,
+        bed_id=wish.bed_id,
+        room_id=wish.room_id,
+        variant_id=wish.variant_id or variant_id or lay.variant_id,
+        offset_min=wish.offset_min or lay.offset_min,
+        extra_min=lay.extra_min,
+    )
+
+
 MOVABLE: tuple[str, ...] = (BookingStatus.booked, BookingStatus.confirmed, BookingStatus.checked_in)
 
 
@@ -954,63 +1136,73 @@ def reschedule(
     if booking.status not in MOVABLE:
         raise ValueError(f"A {booking.status.replace('_', ' ')} booking cannot be moved")
     items = list(booking.items)
-    old_variant = session.get(ServiceVariant, items[0].service_variant_id)
-    variant = session.get(ServiceVariant, variant_id or old_variant.id)
-    if variant is None or not variant.active:
-        raise NotAvailable("Unknown service")
-    # The booking keeps its type: a couple stays side by side, a group stays a group.
-    check_guest_count(variant.service, len(items), booking.booking_type)
-    current = [Pair(i.therapist_id, i.bed_id, i.bed.room_id) for i in items]
+    old_start, lay = layout(session, items)
+    old_variants = [w.variant_id for w in lay]
+    if variant_id is not None:
+        new = _variant(session, variant_id)
+        old_services = {session.get(ServiceVariant, v).service_id for v in old_variants}
+        if old_services != {new.service_id}:
+            raise ValueError("The guests have different services: change each guest's service")
     if wishes is None:
         wishes = [GuestWish() for _ in items]
+    if len(wishes) != len(items):
+        raise ValueError("Give one wish per guest")
     # A guest who asked for a male or female therapist keeps that wish when moved,
     # unless the desk picked a therapist by name.
-    if len(wishes) == len(items):
-        wishes = [
-            w
-            if w.therapist_id
-            else GuestWish(None, w.gender or i.preferred_gender, w.bed_id, w.room_id)
-            for w, i in zip(wishes, items, strict=True)
-        ]
+    wishes = [
+        _with_layout(
+            w if w.therapist_id else replace(w, gender=w.gender or i.preferred_gender),
+            g,
+            variant_id,
+        )
+        for w, i, g in zip(wishes, items, lay, strict=True)
+    ]
+    first = _variant(session, wishes[0].variant_id)
+    # The booking keeps its type: a couple stays side by side, a group stays a group.
+    check_guest_count(first.service, len(items), booking.booking_type)
+    current = [Pair(i.therapist_id, i.bed_id, i.bed.room_id) for i in items]
     before = {
-        "starts_at": items[0].starts_at.isoformat(),
-        "variant_id": str(old_variant.id),
+        "starts_at": old_start.isoformat(),
+        "variant_id": str(old_variants[0]),
         "therapists": [str(i.therapist_id) for i in items],
         "beds": [str(i.bed_id) for i in items],
     }
-    w = window_for(variant, variant.service, starts_at)
-    charges = (
-        [(i.price, i.at_member_price) for i in items]
-        if variant.id == old_variant.id
-        else guest_charges(
-            session,
-            booking.branch_id,
-            variant,
-            booking.client_id,
-            [i.guest_client_id for i in items],
-            w.starts_at,
-        )
+    plans = plan_guests(session, first.id, starts_at, wishes)
+    new_variants = [p.variant for p in plans]
+    fresh = charges_for(
+        session,
+        booking.branch_id,
+        new_variants,
+        booking.client_id,
+        [i.guest_client_id for i in items],
+        starts_at,
     )
+    # A guest whose service did not change keeps the price they were given.
+    charges = [
+        (i.price, i.at_member_price) if v.id == old else c
+        for i, v, old, c in zip(items, new_variants, old_variants, fresh, strict=True)
+    ]
     try:
         with without_booking(session, booking) as handle:
             pairs = pick_pairs(
                 session,
                 booking.branch_id,
-                variant.id,
+                first.id,
                 starts_at,
                 wishes,
                 prefer=current,
                 booking_type=booking.booking_type,
             )
-            for item, pair, status, wish, (price, at_member) in zip(
-                items, pairs, handle["statuses"], wishes, charges, strict=True
+            for item, pair, plan, status, wish, (price, at_member) in zip(
+                items, pairs, plans, handle["statuses"], wishes, charges, strict=True
             ):
                 if pair.therapist_id != item.therapist_id:
                     # Someone else does it now: the client's request no longer holds.
                     item.therapist_requested = False
+                w = plan.window
                 item.therapist_id = pair.therapist_id
                 item.bed_id = pair.bed_id
-                item.service_variant_id = variant.id
+                item.service_variant_id = plan.variant.id
                 item.starts_at, item.ends_at = w.starts_at, w.ends_at
                 item.blocked_from, item.blocked_until = w.blocked_from, w.blocked_until
                 item.price = price
@@ -1028,8 +1220,8 @@ def reschedule(
                     payload={
                         "from": before,
                         "to": {
-                            "starts_at": w.starts_at.isoformat(),
-                            "variant_id": str(variant.id),
+                            "starts_at": starts_at.isoformat(),
+                            "variant_id": str(first.id),
                             "therapists": [str(p.therapist_id) for p in pairs],
                             "beds": [str(p.bed_id) for p in pairs],
                         },
@@ -1064,20 +1256,27 @@ def resolve_conflict(
     if booking.status != BookingStatus.conflict:
         raise ValueError("This booking has no clash to fix")
     items = list(booking.items)
-    variant = session.get(ServiceVariant, items[0].service_variant_id)
+    old_start, lay = layout(session, items)
+    wishes = [_with_layout(w, g, None) for w, g in zip(wishes, lay, strict=True)]
     pairs = pick_pairs(
-        session, booking.branch_id, variant.id, starts_at, wishes, booking_type=booking.booking_type
+        session,
+        booking.branch_id,
+        wishes[0].variant_id,
+        starts_at,
+        wishes,
+        booking_type=booking.booking_type,
     )
-    w = window_for(variant, variant.service, starts_at)
+    plans = plan_guests(session, wishes[0].variant_id, starts_at, wishes)
     to = (booking.attributes or {}).get("intended_status") or BookingStatus.booked
     before = {
-        "starts_at": items[0].starts_at.isoformat(),
+        "starts_at": old_start.isoformat(),
         "therapists": [str(i.therapist_id) for i in items],
         "beds": [str(i.bed_id) for i in items],
     }
     try:
         with session.begin_nested():
-            for item, pair, wish in zip(items, pairs, wishes, strict=True):
+            for item, pair, wish, plan in zip(items, pairs, wishes, plans, strict=True):
+                w = plan.window
                 item.therapist_id = pair.therapist_id
                 item.bed_id = pair.bed_id
                 item.starts_at, item.ends_at = w.starts_at, w.ends_at
@@ -1099,7 +1298,7 @@ def resolve_conflict(
                     payload={
                         "from": before,
                         "to": {
-                            "starts_at": w.starts_at.isoformat(),
+                            "starts_at": starts_at.isoformat(),
                             "therapists": [str(p.therapist_id) for p in pairs],
                             "beds": [str(p.bed_id) for p in pairs],
                         },
@@ -1134,15 +1333,14 @@ def reprice_for_client(session: Session, booking: Booking) -> bool:
     if booking.status not in REPRICEABLE:
         return False
     items = list(booking.items)
-    variant = session.get(ServiceVariant, items[0].service_variant_id)
     try:
-        charges = guest_charges(
+        charges = charges_for(
             session,
             booking.branch_id,
-            variant,
+            [session.get(ServiceVariant, i.service_variant_id) for i in items],
             booking.client_id,
             [i.guest_client_id for i in items],
-            items[0].starts_at,
+            min(i.starts_at for i in items),
         )
     except NotAvailable:
         return False

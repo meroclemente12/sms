@@ -47,6 +47,8 @@ export default function BookingDrawer({
   const { data: b, error, setData, reload } = useLoad(() => api<Booking>(`/bookings/${bookingId}`), [bookingId])
   const [mode, setMode] = useState<'view' | 'move' | 'edit' | 'cancel' | 'checkout' | 'checkin' | 'swap'>('view')
   const action = useAction()
+  // Guests with their own service or start time: show each guest's.
+  const mixed = b ? b.items.some((i) => (i.variant_id && i.variant_id !== b.variant_id) || i.starts_at !== b.starts_at) : false
   // Once its offline changes are sent, show the booking as the server has it.
   useEffect(() => onSynced(() => void reload()), [reload])
 
@@ -93,7 +95,8 @@ export default function BookingDrawer({
             </dd>
             <dt>Service</dt>
             <dd>
-              {b.service_name} · {b.variant_label}
+              {b.service_name}
+              {b.variant_label && ` · ${b.variant_label}`}
               {b.booking_type === 'couple' && <span className="tag">Couple</span>}
               {b.booking_type !== 'couple' && b.guest_count > 1 && <span className="tag">Group of {b.guest_count}</span>}
             </dd>
@@ -102,6 +105,13 @@ export default function BookingDrawer({
                 <dt>{b.items.length > 1 ? `Guest ${n + 1}` : 'Therapist'}</dt>
                 <dd>
                   {b.items.length > 1 && <>{n === 0 ? b.client.name : (i.guest_name ?? 'Guest')}: </>}
+                  {mixed && (
+                    <>
+                      {i.service_name} · {i.variant_label}
+                      {i.starts_at !== b.starts_at && <span className="tag">from {clockIn(i.starts_at, tz)}</span>}
+                      <br />
+                    </>
+                  )}
                   <strong>{i.therapist_name}</strong>
                   {i.therapist_requested && <span className="tag">requested</span>}
                   {i.preferred_gender && <span className="tag">{i.preferred_gender} preferred</span>}
@@ -367,7 +377,7 @@ function SwapForm({
           const choices = setup.data!.therapists.filter(
             (t) =>
               t.id === i.therapist_id ||
-              (t.active && t.skill_service_ids.includes(booking.service_id) && (!today || t.clocked_in)),
+              (t.active && t.skill_service_ids.includes(i.service_id ?? booking.service_id) && (!today || t.clocked_in)),
           )
           return (
             <div key={i.id} className="pair">
@@ -434,7 +444,13 @@ function MoveForm({
   const [slot, setSlot] = useState<Slot | null>(null)
   const { busy, error, run } = useAction()
   const options = (prices.data ?? []).filter((p) => p.service_id === booking.service_id && p.offered)
-  const guests = booking.items.map((i) => ({ therapist_id: keep ? i.therapist_id : null }))
+  // Each guest keeps their own service and start (minutes after the booking's start).
+  const mixed = booking.variant_label === ''
+  const guests = booking.items.map((i) => ({
+    therapist_id: keep ? i.therapist_id : null,
+    variant_id: mixed ? (i.variant_id ?? null) : null,
+    offset_min: Math.round((Date.parse(i.starts_at) - Date.parse(booking.starts_at)) / 60000),
+  }))
 
   return (
     <div className="inline-form column">
@@ -443,7 +459,7 @@ function MoveForm({
         <Field label="Date">
           <input type="date" value={day} onChange={(e) => setDay(e.target.value)} />
         </Field>
-        {options.length > 1 && (
+        {options.length > 1 && booking.variant_label !== '' && (
           <Field label="Length">
             <select value={variantId} onChange={(e) => setVariantId(e.target.value)}>
               {options.map((p) => (
@@ -484,7 +500,8 @@ function MoveForm({
               onMoved(
                 await moveBooking(booking, {
                   starts_at: slot.starts_at,
-                  variant_id: variantId,
+                  // Guests with different options keep their own.
+                  variant_id: booking.variant_label !== '' ? variantId : undefined,
                   guests: slot.pairs.map((p) => ({ therapist_id: p.therapist_id, bed_id: p.bed_id })),
                 }),
               ),

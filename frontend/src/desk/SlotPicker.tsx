@@ -116,6 +116,9 @@ export default function SlotPicker({
             <span key={i}>
               {value.pairs.length > 1 && <span className="muted">Guest {i + 1}: </span>}
               <strong>{names.therapist(p.therapist_id)}</strong> in {names.bed(p.bed_id)}
+              {(guests[i]?.offset_min ?? 0) > 0 && (
+                <span className="muted"> from {clockIn(new Date(Date.parse(value.starts_at) + guests[i].offset_min! * 60000).toISOString(), tz)}</span>
+              )}
               {i < value.pairs.length - 1 && <br />}
             </span>
           ))}

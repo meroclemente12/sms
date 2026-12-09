@@ -28,6 +28,20 @@ Code: `backend/app/scheduling.py` (availability engine, create, reschedule),
   per guest (default "Any room"); for a couple it lists couples rooms and joined linked
   pairs. A chosen room overrides the single-room-first ordering, so a single guest can be
   put in a couples room on purpose.
+- **Per-guest service and start time**: in a Multiple booking each guest after the first
+  can have their own service (`variant_id` on the guest) and start later (`offset_min`,
+  minutes after the booking's start, up to 12 h; the screen offers up to 3 h). A Couple
+  (not a couples service) can mix services too, but both start together and the services
+  must use the same bed type. A couples service is never mixed. Each guest pays their own
+  service's price (member price for the client who booked, as before). Two guests of the
+  same group share a therapist or bed only if their times do not overlap.
+  `plan_guests` turns wishes into one `GuestPlan` (option + window) per guest; `layout`
+  reads them back from a booking so moves and clash fixes keep each guest's service,
+  offset and extra time. Moving a mixed booking cannot set one length for everyone.
+  Offline, mixed bookings cannot be made or moved (the offline scheduler books one
+  service at one time); the desk is told to wait for the internet.
+- Guests keep their order: `booking_items.position` (0 = the client who booked).
+  Requests and responses list guests in that order.
 - **Changing therapist or room at check-in**: "Check in" in the booking drawer first
   shows each guest's therapist and room. Changing them is a `reschedule` at the same start
   time (unchanged guests keep their bed). If the new therapist differs from a requested

@@ -391,10 +391,19 @@ export interface GuestWish {
   bed_id?: string | null
   /** Any free bed in this room. */
   room_id?: string | null
+  /** This guest's own service option (default: the booking's). */
+  variant_id?: string | null
+  /** Starts this many minutes after the booking. */
+  offset_min?: number
 }
 
 export interface BookingItem {
   id: string
+  /** This guest's own service (guests of one booking may differ). Missing on bookings made offline. */
+  service_id?: string
+  service_name?: string
+  variant_id?: string
+  variant_label?: string
   therapist_id: string
   therapist_name: string
   bed_id: string

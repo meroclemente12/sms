@@ -3,6 +3,7 @@
 // saved on this computer, shown at once, and sent later in order.
 
 import { api, isMember, OfflineError, priceAt } from '../api'
+import { MIXED_OFFLINE, mixed, mixedBooking } from './mixed'
 import type { Booking, BookingStatus, BookingType, Client, GuestWish, PairRef, PaymentLineIn, PreferredGender } from '../api'
 import { businessDayOf } from '../time'
 import { activeOps, enqueue, hasWaiting, newId } from './outbox'
@@ -150,6 +151,8 @@ export interface NewBookingIn {
     preferred_gender: PreferredGender | null
     guest_name: string | null
     guest_client_id: string | null
+    variant_id?: string | null
+    offset_min?: number
   }[]
   notes: string | null
   check_in_now: boolean
@@ -161,6 +164,7 @@ export function createBooking(json: NewBookingIn, client: Client): Promise<Booki
   return write(
     () => api<Booking>('/bookings', { method: 'POST', json: body }),
     async () => {
+      if (mixed(json.variant_id, json.guests)) throw new Error(MIXED_OFFLINE)
       const pack = await needPack(json.branch_id)
       const t = timesFor(pack, json.variant_id, json.starts_at)
       const couples = t.service.guest_count === 2
@@ -254,6 +258,7 @@ export function moveBooking(
   return write(
     () => api<Booking>(`/bookings/${booking.id}/reschedule`, { method: 'POST', json }),
     async () => {
+      if (mixedBooking(booking) || mixed(booking.variant_id, json.guests)) throw new Error(MIXED_OFFLINE)
       const pack = await needPack(booking.branch_id)
       const variantId = json.variant_id ?? booking.variant_id
       const wishes = booking.items.map((it, i) => ({

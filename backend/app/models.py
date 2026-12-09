@@ -478,7 +478,10 @@ class Booking(TimestampMixin, Base):
     notes: Mapped[str | None] = mapped_column(Text)
     created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
 
-    items: Mapped[list[BookingItem]] = relationship(back_populates="booking")
+    # Guests in order: the client who booked first, then guest 2, 3...
+    items: Mapped[list[BookingItem]] = relationship(
+        back_populates="booking", order_by="(BookingItem.position, BookingItem.id)"
+    )
 
 
 class BookingItem(TimestampMixin, Base):
@@ -509,6 +512,8 @@ class BookingItem(TimestampMixin, Base):
     )
     guest_client_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("clients.id"))
     guest_name: Mapped[str | None] = mapped_column(String(200))
+    # Guest number in the booking, from 0 (the client who booked).
+    position: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     service_variant_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("service_variants.id"))
     therapist_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("therapists.id"), index=True)
     bed_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("beds.id"), index=True)

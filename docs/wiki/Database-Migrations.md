@@ -34,6 +34,7 @@ backup prints the restored `alembic_version`, see [[Deployment]].
 | 0009 | `0009_recurring_allocations.py` | `fund_schedules`, `fund_allocations`, `fund_allocation_moves`; links on `fund_transactions` (schedule occurrence, allocation, therapist payout) and their partial unique indexes |
 | 0010 | `0010_allocation_sources.py` | `fund_allocation_moves.account_id` (several source accounts), `schedule_id`/`due_date` on moves, `fund_schedules.allocation_id` and kind `allocation` |
 | 0017 | `0017_therapist_overlap.py` | `booking_items.serving` (service time without buffers); the therapist exclusion constraint uses it instead of `during` |
+| 0018 | `0018_item_position.py` | `booking_items.position` (guest order); existing items numbered by bed label |
 
 ## Writing a new migration
 
