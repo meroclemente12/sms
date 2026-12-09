@@ -209,10 +209,11 @@ def plan_guests(
     start a little later (``offset_min``) or run longer for add-ons (``extra_min``)."""
     plans = []
     for w in wishes:
-        if w.offset_min < 0 or w.extra_min < 0:
+        offset = w.offset_min or 0
+        if offset < 0 or w.extra_min < 0:
             raise ValueError("A guest cannot start before the booking or run negative time")
         v = _variant(session, w.variant_id or variant_id)
-        start = starts_at + timedelta(minutes=w.offset_min)
+        start = starts_at + timedelta(minutes=offset)
         plans.append(GuestPlan(v, window_for(v, v.service, start, w.extra_min)))
     return plans
 
@@ -228,10 +229,24 @@ def check_plans(plans: list[GuestPlan], kind: str) -> None:
     if True in homes and kind == BookingType.couple:
         raise ValueError("A home service has no couples room: book the guests as Multiple")
     if kind == BookingType.couple:
-        if len({p.window.starts_at for p in plans}) > 1:
-            raise ValueError("A couple starts together")
         if len({p.service.bed_type_id for p in plans}) > 1:
             raise ValueError("Those services need different beds: book them as Multiple")
+
+
+def hold_room(plans: list[GuestPlan], kind: str) -> list[GuestPlan]:
+    """A couple's guests may start at different times, but their room is theirs from the
+    first start (prep included) to the last end (cleanup included): both beds are held
+    over that whole span, so no one else is put in the room in between."""
+    if kind != BookingType.couple or len({p.window for p in plans}) <= 1:
+        return plans
+    held = union([p.window for p in plans])
+    return [
+        GuestPlan(
+            p.variant,
+            replace(p.window, blocked_from=held.blocked_from, blocked_until=held.blocked_until),
+        )
+        for p in plans
+    ]
 
 
 def branch_prices(
@@ -962,6 +977,7 @@ def create_booking(
         ],
     )
     check_plans(plans, kind)
+    plans = hold_room(plans, kind)
     check_couple_space(session, kind, [g.pair for g in guests])
     home = plans[0].service.home_service
     address = (address or "").strip() or None
@@ -1066,7 +1082,8 @@ class GuestWish:
     # This guest's own service option (default: the booking's), how many minutes after
     # the booking's start they begin, and extra minutes after the service (add-ons).
     variant_id: uuid.UUID | None = None
-    offset_min: int = 0
+    # None: unchanged when moving (0 when booking).
+    offset_min: int | None = None
     extra_min: int = 0
 
     def fits(self, bed: Bed | Pair) -> bool:
@@ -1238,7 +1255,7 @@ def _with_layout(wish: GuestWish, lay: GuestWish, variant_id: uuid.UUID | None) 
         bed_id=wish.bed_id,
         room_id=wish.room_id,
         variant_id=wish.variant_id or variant_id or lay.variant_id,
-        offset_min=wish.offset_min or lay.offset_min,
+        offset_min=lay.offset_min if wish.offset_min is None else wish.offset_min,
         extra_min=lay.extra_min,
     )
 
@@ -1291,10 +1308,11 @@ def reschedule(
         "starts_at": old_start.isoformat(),
         "variant_id": str(old_variants[0]),
         "variants": [str(v) for v in old_variants],
+        "starts": [i.starts_at.isoformat() for i in items],
         "therapists": [str(i.therapist_id) for i in items],
         "beds": [str(i.bed_id) for i in items],
     }
-    plans = plan_guests(session, first.id, starts_at, wishes)
+    plans = hold_room(plan_guests(session, first.id, starts_at, wishes), booking.booking_type)
     new_variants = [p.variant for p in plans]
     fresh = charges_for(
         session,
@@ -1351,6 +1369,7 @@ def reschedule(
                             "starts_at": starts_at.isoformat(),
                             "variant_id": str(first.id),
                             "variants": [str(v.id) for v in new_variants],
+                            "starts": [p.window.starts_at.isoformat() for p in plans],
                             "therapists": [str(p.therapist_id) for p in pairs],
                             "beds": [str(p.bed_id) for p in pairs],
                         },
@@ -1395,7 +1414,9 @@ def resolve_conflict(
         wishes,
         booking_type=booking.booking_type,
     )
-    plans = plan_guests(session, wishes[0].variant_id, starts_at, wishes)
+    plans = hold_room(
+        plan_guests(session, wishes[0].variant_id, starts_at, wishes), booking.booking_type
+    )
     to = (booking.attributes or {}).get("intended_status") or BookingStatus.booked
     before = {
         "starts_at": old_start.isoformat(),
