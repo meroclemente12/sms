@@ -162,6 +162,12 @@ function lookup(ctx: Ctx, variantId: string) {
   return found
 }
 
+/** The bed is the one the desk asked for (if any) and in the room it asked for (if any). */
+function fits(wish: GuestWish, bed: { id?: string; bed_id?: string; room_id: string }): boolean {
+  const id = bed.bed_id ?? bed.id
+  return (!wish.bed_id || id === wish.bed_id) && (!wish.room_id || bed.room_id === wish.room_id)
+}
+
 function findPairs(ctx: Ctx, variantId: string, start: number, wish: GuestWish): PairRef[] {
   const { service, variant } = lookup(ctx, variantId)
   const w = windowFor(service, variant.duration_min, start)
@@ -198,16 +204,20 @@ function findCouples(ctx: Ctx, variantId: string, start: number, wishes: GuestWi
   const { service, variant } = lookup(ctx, variantId)
   const w = windowFor(service, variant.duration_min, start)
   const [b0, b1] = [wishes[0].bed_id ?? null, wishes[1].bed_id ?? null]
+  const [r0, r1] = [wishes[0].room_id ?? null, wishes[1].room_id ?? null]
   const spaces: [PackBed, PackBed][] = []
   for (const [a, b] of coupleSpaces(ctx, service, w)) {
     for (const [first, second] of [[a, b], [b, a]] as [PackBed, PackBed][]) {
       if ((b0 && first.id !== b0) || (b1 && second.id !== b1)) continue
+      if ((r0 && first.room_id !== r0) || (r1 && second.room_id !== r1)) continue
       spaces.push([first, second])
-      if (!b0 && !b1) break
+      if (!b0 && !b1 && !r0 && !r1) break
     }
   }
   if (spaces.length === 0) {
-    throw new NotAvailable(b0 || b1 ? 'Those beds are not a free couples room at that time' : 'No couple-compatible room free at that time')
+    if (b0 || b1) throw new NotAvailable('Those beds are not a free couples room at that time')
+    if (r0 || r1) throw new NotAvailable('That room is not free for a couple at that time')
+    throw new NotAvailable('No couple-compatible room free at that time')
   }
   if (prefer) {
     const mine = new Set(prefer.map((p) => p.bed_id))
@@ -255,13 +265,17 @@ function findGroup(ctx: Ctx, variantId: string, start: number, wishes: GuestWish
   }
   const usedB = new Set<string>()
   const chosenB: PackBed[] = []
-  const bedOrder = [...wishes.keys()].sort((i, j) => Number(!wishes[i].bed_id) - Number(!wishes[j].bed_id))
+  const bedOrder = [...wishes.keys()].sort(
+    (i, j) => Number(!wishes[i].bed_id) - Number(!wishes[j].bed_id) || Number(!wishes[i].room_id) - Number(!wishes[j].room_id),
+  )
   const claimedB = new Set(wishes.map((x) => x.bed_id).filter(Boolean))
   for (const i of bedOrder) {
     const options = beds
-      .filter((b) => !usedB.has(b.id) && (!wishes[i].bed_id || b.id === wishes[i].bed_id))
+      .filter((b) => !usedB.has(b.id) && fits(wishes[i], b))
       .sort((a, b) => Number(claimedB.has(a.id)) - Number(claimedB.has(b.id)))
-    if (options.length === 0) throw new NotAvailable('The requested bed is not free at that time')
+    if (options.length === 0) {
+      throw new NotAvailable(wishes[i].bed_id ? 'The requested bed is not free at that time' : 'The requested room is not free at that time')
+    }
     chosenB[i] = options[0]
     usedB.add(options[0].id)
   }
@@ -292,7 +306,7 @@ export function pickPairs(ctx: Ctx, variantId: string, start: number, wishes: Gu
   if (kind === 'couple') return findCouples(ctx, variantId, start, wishes, prefer)
   const wish = wishes[0]
   let pairs = findPairs(ctx, variantId, start, wish)
-  if (wish.bed_id) pairs = pairs.filter((p) => p.bed_id === wish.bed_id)
+  pairs = pairs.filter((p) => fits(wish, p))
   if (pairs.length === 0) throw new NotAvailable('No free therapist and bed at that time')
   return [pairs[0]]
 }

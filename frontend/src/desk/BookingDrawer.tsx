@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api, priceAt } from '../api'
-import type { Booking, BookingEvent, BookingStatus, Channel, Price, Slot } from '../api'
+import type { Booking, BookingEvent, BookingStatus, Channel, Price, Room, Slot, Therapist } from '../api'
 import { Drawer, ErrorNote, Field, StatusBadge } from '../components/ui'
 import { useAction, useLoad } from '../components/hooks'
 import { useBusinessDay } from '../auth'
@@ -45,7 +45,7 @@ export default function BookingDrawer({
   onChanged: () => void
 }) {
   const { data: b, error, setData, reload } = useLoad(() => api<Booking>(`/bookings/${bookingId}`), [bookingId])
-  const [mode, setMode] = useState<'view' | 'move' | 'edit' | 'cancel' | 'checkout'>('view')
+  const [mode, setMode] = useState<'view' | 'move' | 'edit' | 'cancel' | 'checkout' | 'checkin' | 'swap'>('view')
   const action = useAction()
   // Once its offline changes are sent, show the booking as the server has it.
   useEffect(() => onSynced(() => void reload()), [reload])
@@ -56,13 +56,14 @@ export default function BookingDrawer({
     onChanged()
   }
 
-  async function setStatus(to: BookingStatus, body?: Parameters<typeof setBookingStatus>[2]): Promise<boolean> {
-    if (!b) return false
-    const clash = b.status === 'conflict'
+  async function setStatus(to: BookingStatus, body?: Parameters<typeof setBookingStatus>[2], current?: Booking): Promise<boolean> {
+    const target = current ?? b
+    if (!target) return false
+    const clash = target.status === 'conflict'
     return action.run(async () => {
-      updated(await setBookingStatus(b, to, body ?? {}))
+      updated(await setBookingStatus(target, to, body ?? {}))
       // Cancelled instead of fixed: what waited on it (a check-in, say) is dropped.
-      if (clash) await releaseHeld(b.id, true)
+      if (clash) await releaseHeld(target.id, true)
     })
   }
 
@@ -166,7 +167,8 @@ export default function BookingDrawer({
                   key={n.to}
                   className={n.primary ? 'primary' : ''}
                   disabled={action.busy}
-                  onClick={() => void setStatus(n.to)}
+                  // Checking in first shows the therapist and room, so the desk can change them.
+                  onClick={() => (n.to === 'checked_in' ? setMode('checkin') : void setStatus(n.to))}
                 >
                   {n.label}
                 </button>
@@ -176,7 +178,8 @@ export default function BookingDrawer({
                   Complete and check out
                 </button>
               )}
-              {MOVABLE.includes(b.status) && <button onClick={() => setMode('move')}>Change time or therapist</button>}
+              {MOVABLE.includes(b.status) && <button onClick={() => setMode('swap')}>Change therapist or room</button>}
+              {MOVABLE.includes(b.status) && <button onClick={() => setMode('move')}>Change time</button>}
               {b.status !== 'cancelled' && b.status !== 'conflict' && (
                 <button onClick={() => setMode('edit')}>Edit notes or channel</button>
               )}
@@ -216,6 +219,19 @@ export default function BookingDrawer({
             <CancelForm busy={action.busy} onBack={() => setMode('view')} onCancel={(reason) => void setStatus('cancelled', { reason: reason || null })} />
           )}
           {mode === 'edit' && <EditForm booking={b} onBack={() => setMode('view')} onSaved={updated} />}
+          {(mode === 'checkin' || mode === 'swap') && (
+            <SwapForm
+              booking={b}
+              checkIn={mode === 'checkin'}
+              onBack={() => setMode('view')}
+              onDone={async (next) => {
+                if (mode === 'checkin') {
+                  setData(next)
+                  await setStatus('checked_in', undefined, next)
+                } else updated(next)
+              }}
+            />
+          )}
           {mode === 'move' && <MoveForm booking={b} tz={tz} names={names} onBack={() => setMode('view')} onMoved={updated} />}
 
           {mode === 'view' && (
@@ -291,6 +307,111 @@ function EditForm({ booking, onBack, onSaved }: { booking: Booking; onBack: () =
   )
 }
 
+/** At check-in (or any time before the service starts): the same time, another therapist
+ *  or room. Unchanged guests keep their therapist and bed. */
+function SwapForm({
+  booking,
+  checkIn,
+  onBack,
+  onDone,
+}: {
+  booking: Booking
+  checkIn: boolean
+  onBack: () => void
+  onDone: (b: Booking) => Promise<void> | void
+}) {
+  const business = useBusinessDay()
+  const setup = useLoad(async () => {
+    const [therapists, rooms] = await Promise.all([
+      api<Therapist[]>(`/branches/${booking.branch_id}/therapists`),
+      api<Room[]>(`/branches/${booking.branch_id}/rooms`).catch(() => [] as Room[]),
+    ])
+    return { therapists, rooms: rooms.filter((r) => r.active && r.beds.some((x) => x.active)) }
+  }, [booking.branch_id])
+  const [picked, setPicked] = useState(() => booking.items.map((i) => ({ therapistId: i.therapist_id, roomId: i.room_id })))
+  const { busy, error, run } = useAction()
+  const couple = booking.booking_type === 'couple'
+  const today = business.dayOf(booking.starts_at) === business.today()
+  const changed = picked.some((p, n) => p.therapistId !== booking.items[n].therapist_id || p.roomId !== booking.items[n].room_id)
+  const overruled = booking.items.filter((i, n) => i.therapist_requested && picked[n].therapistId !== i.therapist_id)
+
+  function set(n: number, patch: Partial<(typeof picked)[number]>) {
+    setPicked((ps) => ps.map((p, j) => (j === n ? { ...p, ...patch } : p)))
+  }
+
+  async function save() {
+    await run(async () => {
+      if (!changed) return void (await onDone(booking))
+      const next = await moveBooking(booking, {
+        starts_at: booking.starts_at,
+        guests: booking.items.map((i, n) => {
+          const roomChanged = picked[n].roomId !== i.room_id
+          return {
+            therapist_id: picked[n].therapistId,
+            bed_id: roomChanged ? null : i.bed_id,
+            room_id: roomChanged ? picked[n].roomId : null,
+          }
+        }),
+      })
+      await onDone(next)
+    })
+  }
+
+  return (
+    <div className="inline-form column">
+      <h3>{checkIn ? 'Check in' : 'Change therapist or room'}</h3>
+      {checkIn && <p className="muted small">Change the therapist or room if needed, then check in.</p>}
+      {setup.data &&
+        booking.items.map((i, n) => {
+          // Today only clocked-in therapists can take a guest; the current one always shows.
+          const choices = setup.data!.therapists.filter(
+            (t) =>
+              t.id === i.therapist_id ||
+              (t.active && t.skill_service_ids.includes(booking.service_id) && (!today || t.clocked_in)),
+          )
+          return (
+            <div key={i.id} className="pair">
+              <Field label={booking.items.length > 1 ? `Guest ${n + 1} therapist` : 'Therapist'}>
+                <select value={picked[n].therapistId} onChange={(e) => set(n, { therapistId: e.target.value })}>
+                  {choices.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.name} ({t.gender === 'female' ? 'F' : t.gender === 'male' ? 'M' : '–'})
+                      {t.id === i.therapist_id ? ' · booked' : ''}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              {!couple && setup.data!.rooms.length > 0 && (
+                <Field label="Room">
+                  <select value={picked[n].roomId} onChange={(e) => set(n, { roomId: e.target.value })}>
+                    {setup.data!.rooms.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.name}
+                        {r.id === i.room_id ? ` · ${i.bed_label}` : ''}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+              )}
+            </div>
+          )
+        })}
+      {overruled.length > 0 && (
+        <p className="note">
+          The client asked for {overruled.map((i) => i.therapist_name).join(' and ')}. Changing is allowed; it will no longer show as requested.
+        </p>
+      )}
+      <div className="form-actions">
+        <button className="primary" disabled={busy || !setup.data || (!checkIn && !changed)} onClick={() => void save()}>
+          {checkIn ? (changed ? 'Change and check in' : 'Check in') : 'Save'}
+        </button>
+        <button onClick={onBack}>Back</button>
+      </div>
+      <ErrorNote message={error ?? setup.error} />
+    </div>
+  )
+}
+
 function MoveForm({
   booking,
   tz,
@@ -317,7 +438,7 @@ function MoveForm({
 
   return (
     <div className="inline-form column">
-      <h3>Change time or therapist</h3>
+      <h3>Change time</h3>
       <div className="pair">
         <Field label="Date">
           <input type="date" value={day} onChange={(e) => setDay(e.target.value)} />
@@ -422,7 +543,14 @@ function eventText(e: BookingEvent, tz: string, names: Names): string {
       .join(' and ')}`
   }
   if (e.event_type === 'booking.rescheduled') {
-    const to = p.to as { starts_at: string; therapists: string[] }
+    const to = p.to as { starts_at: string; therapists: string[]; beds?: string[] }
+    const from = p.from as { starts_at: string; therapists: string[]; beds?: string[] } | undefined
+    if (from && Date.parse(from.starts_at) === Date.parse(to.starts_at)) {
+      const parts: string[] = []
+      if (from.therapists.join() !== to.therapists.join()) parts.push(`therapist to ${to.therapists.map((t) => names.therapist(t)).join(' and ')}`)
+      if (to.beds && from.beds?.join() !== to.beds.join()) parts.push(`bed to ${to.beds.map((x) => names.bed(x)).join(' and ')}`)
+      if (parts.length) return `Changed ${parts.join(', ')}`
+    }
     return `Moved to ${longDayLabel(dayOf(to.starts_at, tz))} ${clockIn(to.starts_at, tz)} with ${to.therapists
       .map((t) => names.therapist(t))
       .join(' and ')}`
