@@ -25,8 +25,12 @@ COMMISSION_BY_MINUTES = {60: 120, 75: 140, 90: 192, 100: 224, 130: 272, 165: 296
 
 def _timestamps() -> list[sa.Column]:
     return [
-        sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
-        sa.Column("updated_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+        sa.Column(
+            "created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
+        ),
+        sa.Column(
+            "updated_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
+        ),
         sa.Column("attributes", postgresql.JSONB(), server_default="{}", nullable=False),
     ]
 
@@ -36,9 +40,7 @@ def upgrade() -> None:
         "service_variants",
         sa.Column("commission", sa.Numeric(10, 2), server_default="0", nullable=False),
     )
-    op.create_check_constraint(
-        "commission_not_negative", "service_variants", "commission >= 0"
-    )
+    op.create_check_constraint("commission_not_negative", "service_variants", "commission >= 0")
     for minutes, amount in COMMISSION_BY_MINUTES.items():
         op.execute(
             f"UPDATE service_variants SET commission = {amount} WHERE duration_min = {minutes}"
@@ -55,8 +57,15 @@ def upgrade() -> None:
     op.create_table(
         "therapist_attendance",
         sa.Column("id", sa.UUID(), primary_key=True),
-        sa.Column("tenant_id", sa.UUID(), sa.ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False),
-        sa.Column("therapist_id", sa.UUID(), sa.ForeignKey("therapists.id", ondelete="CASCADE"), nullable=False),
+        sa.Column(
+            "tenant_id", sa.UUID(), sa.ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
+        ),
+        sa.Column(
+            "therapist_id",
+            sa.UUID(),
+            sa.ForeignKey("therapists.id", ondelete="CASCADE"),
+            nullable=False,
+        ),
         sa.Column("branch_id", sa.UUID(), sa.ForeignKey("branches.id"), nullable=False),
         sa.Column("work_date", sa.Date(), nullable=False),
         sa.Column("clock_in_at", sa.DateTime(timezone=True), nullable=False),
@@ -69,7 +78,9 @@ def upgrade() -> None:
         ),
     )
     op.create_index("ix_therapist_attendance_tenant_id", "therapist_attendance", ["tenant_id"])
-    op.create_index("ix_therapist_attendance_therapist_id", "therapist_attendance", ["therapist_id"])
+    op.create_index(
+        "ix_therapist_attendance_therapist_id", "therapist_attendance", ["therapist_id"]
+    )
     op.create_index("ix_therapist_attendance_branch_id", "therapist_attendance", ["branch_id"])
     # One open clock-in per therapist: two desks clicking at once cannot both clock in.
     op.create_index(
@@ -83,7 +94,9 @@ def upgrade() -> None:
     op.create_table(
         "pay_settings",
         sa.Column("id", sa.UUID(), primary_key=True),
-        sa.Column("tenant_id", sa.UUID(), sa.ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False),
+        sa.Column(
+            "tenant_id", sa.UUID(), sa.ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
+        ),
         sa.Column("daily_allowance", sa.Numeric(10, 2), nullable=False),
         sa.Column("quota_basis", sa.String(20), nullable=False),
         sa.Column("quota_tiers", postgresql.JSONB(), server_default="[]", nullable=False),

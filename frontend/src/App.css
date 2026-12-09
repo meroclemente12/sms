@@ -2364,3 +2364,90 @@ button.att-button.has-files {
   align-items: center;
   gap: 8px;
 }
+
+/* Add-ons on a guest: removable chips and a picker, on their own line. */
+.guest-row > .addon-picker {
+  grid-column: 1 / -1;
+}
+
+.addon-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.addon-chips .chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 13px;
+}
+
+.addon-chips .chip button {
+  border: 0;
+  background: none;
+  padding: 0 2px;
+  min-height: 0;
+  line-height: 1;
+  cursor: pointer;
+  color: var(--muted);
+}
+
+.addon-chips select {
+  width: auto;
+}
+
+.item-addons {
+  margin-top: 4px;
+}
+
+/* Check-in panel: service, therapist and room wrap instead of running off the drawer. */
+.swap-guest .pair {
+  flex-wrap: wrap;
+}
+.swap-guest .pair > .field {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+.swap-guest .pair select {
+  width: 100%;
+}
+
+/* Deposits taken before the visit. */
+.badge.deposit {
+  background: #e6effa;
+  color: #1f4f8a;
+}
+.badge.deposit-refunded {
+  background: #eee;
+  color: #666;
+}
+.deposit-choice {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 8px 12px 10px;
+}
+.deposit-choice legend {
+  font-weight: 600;
+  padding: 0 4px;
+}
+
+/* Home service: the therapist's travel there and back on the board. */
+.travel {
+  position: absolute;
+  left: 3px;
+  right: 3px;
+  background: repeating-linear-gradient(-45deg, #e8eef8, #e8eef8 4px, transparent 4px, transparent 8px);
+  border: 1px dashed #9db3d6;
+  border-radius: 6px;
+  pointer-events: none;
+}
+.tag.home-tag {
+  background: #e6effa;
+  color: #1f4f8a;
+}

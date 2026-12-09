@@ -115,7 +115,7 @@ export default function SlotPicker({
           {value.pairs.map((p, i) => (
             <span key={i}>
               {value.pairs.length > 1 && <span className="muted">Guest {i + 1}: </span>}
-              <strong>{names.therapist(p.therapist_id)}</strong> in {names.bed(p.bed_id)}
+              <strong>{names.therapist(p.therapist_id)}</strong> {p.bed_id ? `in ${names.bed(p.bed_id)}` : 'at the client\'s place'}
               {(guests[i]?.offset_min ?? 0) > 0 && (
                 <span className="muted"> from {clockIn(new Date(Date.parse(value.starts_at) + guests[i].offset_min! * 60000).toISOString(), tz)}</span>
               )}

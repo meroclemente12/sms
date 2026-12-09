@@ -799,3 +799,68 @@ def test_client_search_create_and_history(world):
     other = world.login("owner@other.ph", spa="other-spa")
     assert world.client.get(f"/clients/{jun['id']}", headers=other).status_code == 404
     assert world.client.get("/clients", params={"q": "jun"}, headers=other).json() == []
+
+
+def test_addons_setup_and_desk_use(world):
+    a = world.a
+    owner = world.login("owner@banahaw.ph")
+    desk = world.login("desk@banahaw.ph")
+    body = {"name": "Ventosa", "duration_min": 30, "price": "350", "commission": "70"}
+    assert world.client.post("/addons", json=body, headers=desk).status_code == 403
+    r = world.client.post("/addons", json=body, headers=owner)
+    assert r.status_code == 201, r.text
+    addon = r.json()
+    offered = world.client.get(f"/branches/{a.branch.id}/addons", headers=desk).json()
+    assert [(x["name"], x["offered"]) for x in offered] == [("Ventosa", True)]
+
+    b = _book(world, desk, guests=[{"addon_ids": [addon["id"]]}])
+    item = b["items"][0]
+    assert [x["name"] for x in item["addons"]] == ["Ventosa"]
+    assert b["total"] == "1150.00"  # 800 + 350
+    assert item["ends_at"] > item["starts_at"]
+
+    line = item["addons"][0]["id"]
+    r = world.client.delete(f"/bookings/{b['id']}/addons/{line}", headers=desk)
+    assert r.status_code == 200, r.text
+    assert r.json()["total"] == "800.00"
+    r = world.client.post(
+        f"/bookings/{b['id']}/items/{item['id']}/addons",
+        json={"addon_id": addon["id"]},
+        headers=desk,
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["items"][0]["addons"][0]["name"] == "Ventosa"
+
+
+def test_time_slot_only_booking_needs_a_service_to_check_in(world):
+    a = world.a
+    h = world.login("desk@banahaw.ph")
+    prices = world.client.get(f"/branches/{a.branch.id}/prices", headers=h).json()
+    slot = next(p for p in prices if p["placeholder"] and p["variant_label"] == "60 min")
+    b = _book(world, h, variant_id=slot["variant_id"])
+    assert b["service_name"] == "Service to be chosen" and b["total"] == "0.00"
+    r = world.client.post(f"/bookings/{b['id']}/status/checked_in", headers=h)
+    assert r.status_code == 422 and "service" in r.json()["detail"]
+    r = world.client.post(
+        f"/bookings/{b['id']}/reschedule",
+        json={"starts_at": b["starts_at"], "guests": [{"variant_id": str(a.swedish60.id)}]},
+        headers=h,
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["total"] == "800.00"
+    r = world.client.post(f"/bookings/{b['id']}/status/checked_in", headers=h)
+    assert r.status_code == 200, r.text
+    walk_in = world.client.post(
+        "/bookings",
+        json={
+            "branch_id": str(a.branch.id),
+            "client_id": str(a.client.id),
+            "channel_id": str(a.phone.id),
+            "variant_id": slot["variant_id"],
+            "starts_at": at(15).isoformat(),
+            "guests": [{}],
+            "check_in_now": True,
+        },
+        headers=h,
+    )
+    assert walk_in.status_code == 422

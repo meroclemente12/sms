@@ -29,6 +29,7 @@ What it does today:
 | [[Data Model]] | Every table and how they relate |
 | [[Multi-tenancy and Security]] | Tenants, row-level security, the app role, sign-in, roles |
 | [[Bookings and Scheduling]] | Availability engine, double-booking guards, status lifecycle |
+| [[Add-ons]] | Extras on a guest's service: longer booking, own commission |
 | [[Business Day]] | How dates work for branches open past midnight |
 | [[Payments and Discounts]] | Check-out payments, the accountant's check, discount codes |
 | [[Therapist Pay]] | Commission, allowance, quota bonus |

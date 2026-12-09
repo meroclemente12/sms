@@ -17,7 +17,7 @@ from typing import Annotated, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, HTTPException, Query
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -43,6 +43,7 @@ from app.models import (
     TimeBlock,
 )
 from app.pay import branch_today, clocked_in_today, default_commission
+from app.scheduling import ensure_placeholder
 
 router = APIRouter(tags=["setup"])
 
@@ -189,6 +190,7 @@ def create_bed_type(ctx: AdminSession, body: BedTypeIn) -> BedType:
     bt = BedType(tenant_id=staff.tenant_id, name=body.name.strip())
     session.add(bt)
     _flush(session)
+    ensure_placeholder(session, staff.tenant_id)  # the first bed type makes it possible
     return bt
 
 
@@ -466,6 +468,18 @@ class ServiceIn(BaseModel):
     buffer_after_min: int = Field(default=20, ge=0, le=120)
     guest_count: Literal[1, 2] = 1
     active: bool = True
+    home_service: bool = Field(
+        default=False, description="Done at the client's place: a therapist only, no room"
+    )
+    travel_min: int = Field(
+        default=60, ge=0, le=240, description="Home service: therapist away before and after"
+    )
+
+    @model_validator(mode="after")
+    def _home_is_single(self):
+        if self.home_service and self.guest_count != 1:
+            raise ValueError("A home service is for one guest (book several guests for more)")
+        return self
 
 
 class ServiceOut(Out):
@@ -478,6 +492,11 @@ class ServiceOut(Out):
     buffer_after_min: int
     guest_count: int
     active: bool
+    placeholder: bool = Field(
+        default=False, description="The hidden 'Service to be chosen' (time slot only)"
+    )
+    home_service: bool = False
+    travel_min: int = 60
     variants: list[VariantOut]
 
 
@@ -538,6 +557,8 @@ def update_variant(ctx: AdminSession, variant_id: uuid.UUID, body: VariantIn) ->
 class PriceOut(BaseModel):
     service_id: uuid.UUID
     service_name: str
+    placeholder: bool = Field(default=False, description="Time slot only; service chosen later")
+    home_service: bool = Field(default=False, description="Done at the client's place")
     variant_id: uuid.UUID
     variant_label: str
     default_price: Decimal
@@ -559,6 +580,7 @@ class PriceIn(BaseModel):
 def list_prices(ctx: StaffSession, branch_id: uuid.UUID) -> list[PriceOut]:
     session, staff = ctx
     ensure_branch(session, staff, branch_id)
+    ensure_placeholder(session, staff.tenant_id)
     overrides = {
         p.service_variant_id: p
         for p in session.scalars(
@@ -578,6 +600,8 @@ def list_prices(ctx: StaffSession, branch_id: uuid.UUID) -> list[PriceOut]:
             PriceOut(
                 service_id=svc.id,
                 service_name=svc.name,
+                placeholder=svc.placeholder,
+                home_service=svc.home_service,
                 variant_id=v.id,
                 variant_label=v.label,
                 default_price=v.default_price,

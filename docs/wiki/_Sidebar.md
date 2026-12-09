@@ -10,6 +10,7 @@
 - [[Data Model]]
 - [[Multi-tenancy and Security]]
 - [[Bookings and Scheduling]]
+- [[Add-ons]]
 - [[Business Day]]
 - [[Payments and Discounts]]
 - [[Memberships]]

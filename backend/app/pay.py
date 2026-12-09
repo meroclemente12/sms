@@ -280,8 +280,9 @@ def week_pay(session: Session, branch: Branch, any_day: date) -> WeekPay:
         line = p.days[business_date(branch, item.starts_at)]
         commission = item.commission if item.commission is not None else variant_commission
         line.services += 1
-        line.sales += item.price
-        line.commission += commission
+        # Add-ons count as the therapist's sales and earn their own commission.
+        line.sales += item.price + item.addon_total
+        line.commission += commission + sum((a.commission for a in item.addons), Decimal(0))
 
     for row, t in session.execute(
         select(TherapistAttendance, Therapist)

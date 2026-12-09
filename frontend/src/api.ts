@@ -214,8 +214,17 @@ export interface Service {
   buffer_after_min: number
   guest_count: 1 | 2
   active: boolean
+  /** The hidden "Service to be chosen": books a time slot, the service is picked at check-in. */
+  placeholder?: boolean
+  /** Done at the client's place: a therapist only, no room. */
+  home_service?: boolean
+  /** Home service: therapist away this long before and after. */
+  travel_min?: number
   variants: Variant[]
 }
+
+/** Leaves out the hidden "Service to be chosen" (Setup screens). */
+export const realServices = (ss: Service[]) => ss.filter((s) => !s.placeholder)
 
 export interface Price {
   service_id: string
@@ -228,6 +237,9 @@ export interface Price {
   default_member_price: string | null
   branch_member_price: string | null
   offered: boolean
+  /** "Service to be chosen": a time slot only. */
+  placeholder?: boolean
+  home_service?: boolean
 }
 
 /** Price and member price at a branch (member price null = members pay the normal price). */
@@ -319,6 +331,8 @@ export interface Client {
   gender: Gender | null
   notes: string | null
   allergies: string | null
+  /** Last address used for a home service. */
+  address?: string | null
   /** Enrolled in the membership program: the number on their card. */
   membership_no?: string | null
   /** Last day the membership is good for (null = no end date). */
@@ -395,6 +409,8 @@ export interface GuestWish {
   variant_id?: string | null
   /** Starts this many minutes after the booking. */
   offset_min?: number
+  /** Add-on minutes after the service (for the free-time search). */
+  extra_min?: number
 }
 
 export interface BookingItem {
@@ -406,10 +422,12 @@ export interface BookingItem {
   variant_label?: string
   therapist_id: string
   therapist_name: string
-  bed_id: string
-  bed_label: string
-  room_id: string
-  room_name: string
+  /** Empty for a home service (no room or bed). */
+  bed_id: string | null
+  bed_label: string | null
+  room_id: string | null
+  room_name: string | null
+  travel_min?: number
   guest_name: string | null
   starts_at: string
   ends_at: string
@@ -419,6 +437,40 @@ export interface BookingItem {
   at_member_price?: boolean
   therapist_requested: boolean
   preferred_gender: PreferredGender | null
+  /** Missing on bookings made offline. */
+  addons?: AddonLine[]
+}
+
+export interface Addon {
+  id: string
+  name: string
+  description: string | null
+  duration_min: number
+  price: string
+  commission: string
+  sort_order: number
+  active: boolean
+}
+
+/** An add-on as offered at one branch. */
+export interface BranchAddon {
+  addon_id: string
+  name: string
+  description: string | null
+  duration_min: number
+  default_price: string
+  branch_price: string | null
+  offered: boolean
+  active: boolean
+}
+
+/** An add-on on a guest's service (name, minutes and price as when it was added). */
+export interface AddonLine {
+  id: string
+  addon_id: string
+  name: string
+  duration_min: number
+  price: string
 }
 
 export interface BookingEvent {
@@ -457,7 +509,14 @@ export interface Booking {
   /** What the guest pays: subtotal minus the discount. */
   total: string
   notes: string | null
+  /** At the client's place: no room or bed. */
+  home_service?: boolean
+  address?: string | null
+  /** Home service: added to the total. */
+  transport_fee?: string
   amount_paid: string | null
+  /** Deposits taken before the visit and not given back. */
+  deposit_held?: string
   cancel_reason: string | null
   created_at: string
   items: BookingItem[]
@@ -503,7 +562,11 @@ export interface BoardItem extends Span {
   id: string
   booking_id: string
   therapist_id: string
-  bed_id: string
+  /** Empty for a home service. */
+  bed_id: string | null
+  /** Home service: the therapist is away this long before and after. */
+  travel_min?: number
+  address?: string | null
   blocked_from: string
   blocked_until: string
   status: BookingStatus
@@ -514,6 +577,8 @@ export interface BoardItem extends Span {
   channel_name: string
   therapist_requested: boolean
   preferred_gender: PreferredGender | null
+  /** Add-on names on this guest. */
+  addons?: string[]
   guest_count: number
   booking_type?: BookingType
   /** A couple booking: its rooms are joined for it. */
@@ -621,6 +686,10 @@ export interface Payment {
   checked_by_name: string | null
   checked_at: string | null
   check_note: string | null
+  /** Taken before the visit: comes off the bill at check-out. */
+  deposit?: boolean
+  /** A deposit given back when the booking was cancelled. */
+  refunded_at?: string | null
   /** Photos / PDFs attached. */
   attachments: number
 }

@@ -23,7 +23,9 @@ def upgrade() -> None:
     op.create_table(
         "discount_codes",
         sa.Column("id", sa.UUID(), primary_key=True),
-        sa.Column("tenant_id", sa.UUID(), sa.ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False),
+        sa.Column(
+            "tenant_id", sa.UUID(), sa.ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
+        ),
         sa.Column("code", sa.String(40), nullable=False),
         sa.Column("description", sa.String(200)),
         sa.Column("kind", sa.String(10), nullable=False),
@@ -36,8 +38,12 @@ def upgrade() -> None:
         sa.Column("service_ids", postgresql.ARRAY(sa.UUID()), server_default="{}", nullable=False),
         sa.Column("active", sa.Boolean(), nullable=False),
         sa.Column("created_by", sa.UUID(), sa.ForeignKey("users.id")),
-        sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
-        sa.Column("updated_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+        sa.Column(
+            "created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
+        ),
+        sa.Column(
+            "updated_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
+        ),
         sa.Column("attributes", postgresql.JSONB(), server_default="{}", nullable=False),
         sa.UniqueConstraint("tenant_id", "code"),
         sa.CheckConstraint("kind IN ('percent', 'fixed')", name="kind_allowed"),
@@ -53,14 +59,28 @@ def upgrade() -> None:
     op.create_table(
         "discount_redemptions",
         sa.Column("id", sa.UUID(), primary_key=True),
-        sa.Column("tenant_id", sa.UUID(), sa.ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False),
-        sa.Column("code_id", sa.UUID(), sa.ForeignKey("discount_codes.id", ondelete="RESTRICT"), nullable=False),
-        sa.Column("booking_id", sa.UUID(), sa.ForeignKey("bookings.id", ondelete="CASCADE"), nullable=False),
+        sa.Column(
+            "tenant_id", sa.UUID(), sa.ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
+        ),
+        sa.Column(
+            "code_id",
+            sa.UUID(),
+            sa.ForeignKey("discount_codes.id", ondelete="RESTRICT"),
+            nullable=False,
+        ),
+        sa.Column(
+            "booking_id",
+            sa.UUID(),
+            sa.ForeignKey("bookings.id", ondelete="CASCADE"),
+            nullable=False,
+        ),
         sa.Column("client_id", sa.UUID(), sa.ForeignKey("clients.id"), nullable=False),
         sa.Column("branch_id", sa.UUID(), sa.ForeignKey("branches.id"), nullable=False),
         sa.Column("amount", sa.Numeric(10, 2), nullable=False),
         sa.Column("redeemed_by", sa.UUID(), sa.ForeignKey("users.id")),
-        sa.Column("redeemed_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+        sa.Column(
+            "redeemed_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
+        ),
         sa.UniqueConstraint("booking_id"),
         sa.CheckConstraint("amount > 0", name="redemption_positive"),
     )

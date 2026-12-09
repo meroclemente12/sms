@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import uuid
+from dataclasses import replace
 from datetime import date, datetime, time
 from decimal import Decimal
 from typing import Annotated, Literal
@@ -13,6 +14,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.addons import addon_minutes
 from app.api.deps import DeskSession, Staff, StaffSession, ensure_branch
 from app.api.payments import PaymentIn, PaymentOut, payments_for_booking
 from app.business_day import business_date, day_bounds, opening_hours
@@ -38,7 +40,7 @@ from app.models import (
     User,
 )
 from app.pay import branch_today, clocked_in_today
-from app.payments import PaymentError, record_payment
+from app.payments import PaymentError, held_deposits, record_payment, refund_deposits
 from app.scheduling import (
     MAX_GROUP,
     GuestRequest,
@@ -49,6 +51,7 @@ from app.scheduling import (
     create_booking,
     find_pairs,
     find_slots,
+    has_placeholder,
     pick_pairs,
     reprice_for_client,
     reschedule,
@@ -68,8 +71,9 @@ KIND_HELP = (
 
 class PairOut(BaseModel):
     therapist_id: uuid.UUID
-    bed_id: uuid.UUID
-    room_id: uuid.UUID
+    # Empty for a home service (no room or bed).
+    bed_id: uuid.UUID | None
+    room_id: uuid.UUID | None
 
 
 def _branch(session: Session, staff: Staff, branch_id: uuid.UUID) -> Branch:
@@ -117,6 +121,9 @@ class WishIn(BaseModel):
     offset_min: int = Field(
         default=0, ge=0, le=720, description="Starts this many minutes after the booking"
     )
+    extra_min: int = Field(
+        default=0, ge=0, le=600, description="Add-on minutes after the service (searching)"
+    )
 
     def wish(self) -> GuestWish:
         return GuestWish(
@@ -126,6 +133,7 @@ class WishIn(BaseModel):
             self.room_id,
             variant_id=self.variant_id,
             offset_min=self.offset_min,
+            extra_min=self.extra_min,
         )
 
 
@@ -198,6 +206,9 @@ class GuestIn(WishIn):
     guest_client_id: uuid.UUID | None = None
     guest_name: str | None = Field(default=None, max_length=200)
     therapist_requested: bool = False
+    addon_ids: list[uuid.UUID] = Field(
+        default=[], max_length=10, description="Add-ons right after this guest's service"
+    )
 
 
 class BookingIn(BaseModel):
@@ -213,6 +224,20 @@ class BookingIn(BaseModel):
     notes: str | None = None
     check_in_now: bool = False
     booking_type: Kind | None = Field(default=None, description=KIND_HELP)
+    address: str | None = Field(
+        default=None, max_length=500, description="Home service: where the therapist goes"
+    )
+    transport_fee: Decimal = Field(
+        default=Decimal(0), ge=0, le=100000, description="Home service: added to the bill"
+    )
+
+
+class AddonLineOut(BaseModel):
+    id: uuid.UUID
+    addon_id: uuid.UUID
+    name: str
+    duration_min: int
+    price: Decimal
 
 
 class ItemOut(BaseModel):
@@ -223,10 +248,12 @@ class ItemOut(BaseModel):
     variant_label: str
     therapist_id: uuid.UUID
     therapist_name: str
-    bed_id: uuid.UUID
-    bed_label: str
-    room_id: uuid.UUID
-    room_name: str
+    # Empty for a home service (no room or bed).
+    bed_id: uuid.UUID | None
+    bed_label: str | None
+    room_id: uuid.UUID | None
+    room_name: str | None
+    travel_min: int = Field(default=0, description="Home service: away before and after")
     guest_name: str | None
     starts_at: datetime
     ends_at: datetime
@@ -235,6 +262,7 @@ class ItemOut(BaseModel):
     at_member_price: bool = False
     therapist_requested: bool
     preferred_gender: str | None
+    addons: list[AddonLineOut] = []
 
 
 class EventOut(BaseModel):
@@ -280,7 +308,13 @@ class BookingOut(BaseModel):
     discount: DiscountOut | None = None
     total: Decimal = Field(description="What the guest pays: subtotal minus the discount")
     notes: str | None
+    home_service: bool = Field(default=False, description="At the client's place, no room")
+    address: str | None = None
+    transport_fee: Decimal = Field(default=Decimal(0), description="Part of the total")
     amount_paid: Decimal | None
+    deposit_held: Decimal = Field(
+        default=Decimal(0), description="Deposits taken before the visit, off the bill"
+    )
     cancel_reason: str | None
     created_at: datetime
     items: list[ItemOut]
@@ -322,8 +356,11 @@ def _out(db: Session, b: Booking, *, with_events: bool = False) -> BookingOut:
     # Bookings checked out before payments were logged only noted the amount.
     paid = (b.attributes or {}).get("amount_paid")
     if payments:
-        paid = sum((p.amount for p in payments), Decimal(0))
-    subtotal = sum((i.price for i in items), Decimal(0))
+        paid = sum((p.amount for p in payments if p.refunded_at is None), Decimal("0.00"))
+    deposit_held = sum(
+        (p.amount for p in payments if p.deposit and p.refunded_at is None), Decimal("0.00")
+    )
+    subtotal = sum((i.price + i.addon_total for i in items), Decimal(0))
     r = redemption_for(db, b.id)
     discount = (
         DiscountOut(
@@ -357,9 +394,13 @@ def _out(db: Session, b: Booking, *, with_events: bool = False) -> BookingOut:
         ends_at=max(i.ends_at for i in items),
         subtotal=subtotal,
         discount=discount,
-        total=subtotal - (discount.amount if discount else 0),
+        total=subtotal - (discount.amount if discount else 0) + b.transport_fee,
         notes=b.notes,
+        home_service=any(i.bed_id is None for i in items),
+        address=b.address,
+        transport_fee=b.transport_fee,
         amount_paid=Decimal(paid) if paid is not None else None,
+        deposit_held=deposit_held,
         cancel_reason=(b.attributes or {}).get("cancel_reason"),
         created_at=b.created_at,
         items=[
@@ -372,9 +413,10 @@ def _out(db: Session, b: Booking, *, with_events: bool = False) -> BookingOut:
                 therapist_id=i.therapist_id,
                 therapist_name=therapists.get(i.therapist_id, "?"),
                 bed_id=i.bed_id,
-                bed_label=i.bed.label,
-                room_id=i.bed.room_id,
-                room_name=i.bed.room.name,
+                bed_label=i.bed.label if i.bed else None,
+                room_id=i.bed.room_id if i.bed else None,
+                room_name=i.bed.room.name if i.bed else None,
+                travel_min=i.travel_min,
                 guest_name=i.guest_name,
                 starts_at=i.starts_at,
                 ends_at=i.ends_at,
@@ -383,6 +425,16 @@ def _out(db: Session, b: Booking, *, with_events: bool = False) -> BookingOut:
                 at_member_price=i.at_member_price,
                 therapist_requested=i.therapist_requested,
                 preferred_gender=i.preferred_gender,
+                addons=[
+                    AddonLineOut(
+                        id=a.id,
+                        addon_id=a.addon_id,
+                        name=a.name,
+                        duration_min=a.duration_min,
+                        price=a.price,
+                    )
+                    for a in i.addons
+                ],
             )
             for i in items
         ],
@@ -413,13 +465,22 @@ def post_booking(ctx: DeskSession, body: BookingIn) -> BookingOut:
                 raise HTTPException(409, "That booking id is already used")
             return _out(db, existing)
     _check_refs(db, body.client_id, body.channel_id)
+    chosen = {g.variant_id or body.variant_id for g in body.guests}
+    if body.check_in_now and any(
+        (v := db.get(ServiceVariant, vid)) is not None and v.service.placeholder for vid in chosen
+    ):
+        raise HTTPException(422, "Choose the service for a walk-in")
+    if body.check_in_now and any(
+        (v := db.get(ServiceVariant, vid)) is not None and v.service.home_service for vid in chosen
+    ):
+        raise HTTPException(422, "A home service is booked ahead, not as a walk-in")
     try:
         pairs = pick_pairs(
             db,
             body.branch_id,
             body.variant_id,
             body.starts_at,
-            [g.wish() for g in body.guests],
+            [replace(g.wish(), extra_min=addon_minutes(db, g.addon_ids)) for g in body.guests],
             booking_type=body.booking_type,
         )
         booking = create_booking(
@@ -439,6 +500,7 @@ def post_booking(ctx: DeskSession, body: BookingIn) -> BookingOut:
                     preferred_gender=g.preferred_gender,
                     variant_id=g.variant_id,
                     offset_min=g.offset_min,
+                    addon_ids=tuple(g.addon_ids),
                 )
                 for p, g in zip(pairs, body.guests, strict=True)
             ],
@@ -447,6 +509,8 @@ def post_booking(ctx: DeskSession, body: BookingIn) -> BookingOut:
             status=BookingStatus.checked_in if body.check_in_now else BookingStatus.booked,
             booking_id=body.id,
             booking_type=body.booking_type,
+            address=body.address,
+            transport_fee=body.transport_fee,
         )
     except SlotTaken as e:
         raise HTTPException(409, str(e)) from e
@@ -465,6 +529,8 @@ class BookingEdit(BaseModel):
     client_id: uuid.UUID | None = None
     channel_id: uuid.UUID | None = None
     notes: str | None = None
+    address: str | None = Field(default=None, max_length=500, description="Home service only")
+    transport_fee: Decimal | None = Field(default=None, ge=0, le=100000)
 
 
 @router.patch("/bookings/{booking_id}", response_model=BookingOut)
@@ -478,6 +544,15 @@ def edit_booking(ctx: DeskSession, booking_id: uuid.UUID, body: BookingEdit) -> 
         changes.pop("client_id", None)
     if changes.get("channel_id") is None:
         changes.pop("channel_id", None)
+    if "transport_fee" in changes and changes["transport_fee"] is None:
+        changes.pop("transport_fee")
+    if "address" in changes:
+        changes["address"] = (changes["address"] or "").strip() or None
+    if {"address", "transport_fee"} & changes.keys():
+        if not any(i.bed_id is None for i in booking.items):
+            raise HTTPException(422, "Address and transport fee are for a home service")
+        if "address" in changes and not changes["address"]:
+            raise HTTPException(422, "A home service needs the client's address")
     before = {k: getattr(booking, k) for k in changes}
     for k, v in changes.items():
         setattr(booking, k, v)
@@ -541,6 +616,9 @@ class StatusIn(BaseModel):
     payments: list[PaymentIn] = Field(
         default=[], description="Logged at check-out: one line per method (split payments)"
     )
+    deposit: Literal["refund", "keep"] | None = Field(
+        default=None, description="Cancelling a booking with a deposit: give it back or keep it"
+    )
 
 
 @router.post("/bookings/{booking_id}/status/{to}", response_model=BookingOut)
@@ -554,6 +632,10 @@ def post_status(
     booking = _booking(db, staff, booking_id)
     change_status(db, staff, booking, to, body or StatusIn())
     return _out(db, booking, with_events=True)
+
+
+# A booking that only holds a time slot needs its real service before these.
+SERVICE_NEEDED = (BookingStatus.checked_in, BookingStatus.in_service, BookingStatus.completed)
 
 
 def change_status(
@@ -573,12 +655,24 @@ def change_status(
         note["cancel_reason"] = body.reason
     if body.payments and to != BookingStatus.completed:
         raise HTTPException(422, "Payments are logged when the booking is completed")
+    if to in SERVICE_NEEDED and has_placeholder(db, booking):
+        raise HTTPException(422, "Choose the service first: this booking only holds a time slot")
     if body.payments:
         body.amount_paid = sum((p.amount for p in body.payments), Decimal(0))
     if body.amount_paid is not None and to == BookingStatus.completed:
         note["amount_paid"] = str(body.amount_paid)
     if at is not None:
         note["offline_at"] = at.isoformat()
+    held = (
+        held_deposits(db, booking.id)
+        if to in (BookingStatus.cancelled, BookingStatus.no_show)
+        else []
+    )
+    if held and to == BookingStatus.cancelled and body.deposit is None:
+        total = sum((p.amount for p in held), Decimal(0))
+        raise HTTPException(
+            422, f"This booking has a deposit of ₱{total:,.2f}: choose to refund it or keep it"
+        )
     try:
         transition(db, booking, to, user_id=staff.user.id, note=note)
     except InvalidTransition as e:
@@ -586,6 +680,20 @@ def change_status(
     try:
         for line in body.payments:
             record_payment(db, booking, line.line(), user_id=staff.user.id, recorded_at=at)
+        if held and to == BookingStatus.cancelled and body.deposit == "refund":
+            refund_deposits(db, booking, user_id=staff.user.id, at=at)
+        elif held:
+            # Kept: a no-show, or the desk chose to keep it on a cancel. It stays income.
+            db.add(
+                BookingEvent(
+                    tenant_id=booking.tenant_id,
+                    booking_id=booking.id,
+                    event_type="deposit.kept",
+                    payload={"amount": str(sum((p.amount for p in held), Decimal(0)))},
+                    user_id=staff.user.id,
+                )
+            )
+            db.flush()
     except PaymentError as e:
         # The whole request is one transaction, so the status change is undone too.
         raise HTTPException(422, str(e)) from e
@@ -638,7 +746,9 @@ class BoardItem(BaseModel):
     id: uuid.UUID
     booking_id: uuid.UUID
     therapist_id: uuid.UUID
-    bed_id: uuid.UUID
+    bed_id: uuid.UUID | None = Field(description="Empty for a home service")
+    travel_min: int = Field(default=0, description="Home service: therapist away before/after")
+    address: str | None = Field(default=None, description="Home service: where to go")
     starts_at: datetime
     ends_at: datetime
     blocked_from: datetime
@@ -651,6 +761,7 @@ class BoardItem(BaseModel):
     channel_name: str
     therapist_requested: bool
     preferred_gender: str | None
+    addons: list[str] = Field(default=[], description="Add-on names on this guest")
     guest_count: int = Field(description="Guests in the whole booking")
     booking_type: Kind
     couples: bool = Field(description="A couple booking: its rooms are joined for it")
@@ -768,6 +879,8 @@ def board(
             booking_id=b.id,
             therapist_id=i.therapist_id,
             bed_id=i.bed_id,
+            travel_min=i.travel_min,
+            address=b.address,
             starts_at=i.starts_at,
             ends_at=i.ends_at,
             blocked_from=i.blocked_from,
@@ -777,6 +890,7 @@ def board(
             guest_name=i.guest_name,
             service_name=svc.name,
             variant_label=v.label,
+            addons=[a.name for a in i.addons],
             channel_name=channel_name,
             therapist_requested=i.therapist_requested,
             preferred_gender=i.preferred_gender,

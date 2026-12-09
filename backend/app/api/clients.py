@@ -49,6 +49,7 @@ class ClientIn(BaseModel):
     gender: Literal["female", "male", "other"] | None = None
     notes: str | None = None
     allergies: str | None = None
+    address: str | None = Field(default=None, max_length=500, description="For home service")
 
 
 class ClientOut(BaseModel):
@@ -61,6 +62,7 @@ class ClientOut(BaseModel):
     gender: str | None
     notes: str | None
     allergies: str | None
+    address: str | None = None
     # Enrolled in the membership program (Memberships are sold at the desk).
     membership_no: str | None = None
     member_until: date | None = None
@@ -99,6 +101,8 @@ def _check_duplicate(session, mobile: str | None, own_id: uuid.UUID | None = Non
 
 def _clean(body: ClientIn) -> dict:
     data = body.model_dump(exclude={"id"})
+    if "address" not in body.model_fields_set:
+        data.pop("address")  # older screens don't send it: keep what is saved
     for k, v in data.items():
         if isinstance(v, str):
             data[k] = v.strip() or None
@@ -175,7 +179,7 @@ def get_client(ctx: StaffSession, client_id: uuid.UUID) -> ClientDetail:
     for item, booking, branch, service, label, therapist in rows:
         # A couples booking made by this client is one visit at the booking's full price.
         if booking.id in visits:
-            visits[booking.id].price += item.price
+            visits[booking.id].price += item.price + item.addon_total
             continue
         visits[booking.id] = VisitOut(
             booking_id=booking.id,
@@ -185,7 +189,7 @@ def get_client(ctx: StaffSession, client_id: uuid.UUID) -> ClientDetail:
             variant_label=label,
             therapist_name=therapist,
             status=item.status,
-            price=item.price,
+            price=item.price + item.addon_total,
         )
     return ClientDetail(
         **ClientOut.model_validate(client).model_dump(), visits=list(visits.values())

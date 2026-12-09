@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { FormEvent } from 'react'
-import { api } from '../../api'
+import { api, realServices } from '../../api'
 import type { Gender, Service, Therapist } from '../../api'
 import { useAuth } from '../../auth'
 import { Card, Empty, ErrorNote, Field, ReadOnlyNote, StatusPill } from '../../components/ui'
@@ -102,7 +102,7 @@ function TherapistForm({
 export default function TherapistsPage() {
   const { branch, canManage } = useAuth()
   const branchId = branch?.id
-  const { data: services } = useLoad(() => api<Service[]>('/services'), [])
+  const { data: services } = useLoad(() => api<Service[]>('/services').then(realServices), [])
   const { data, error, reload } = useLoad(
     () => (branchId ? api<Therapist[]>(`/branches/${branchId}/therapists`) : Promise.resolve([])),
     [branchId],

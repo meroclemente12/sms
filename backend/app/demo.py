@@ -17,6 +17,7 @@ from app.db import SessionLocal, set_tenant
 from app.funds import add_default_accounts, ensure_categories
 from app.lifecycle import transition
 from app.models import (
+    Addon,
     Bed,
     BedType,
     BookingChannel,
@@ -35,7 +36,7 @@ from app.models import (
     UserRole,
 )
 from app.pay import clock_in, default_commission
-from app.scheduling import GuestRequest, GuestWish, create_booking, pick_pairs
+from app.scheduling import GuestRequest, GuestWish, create_booking, ensure_placeholder, pick_pairs
 from app.security import hash_password
 
 DEMO_SLUG = "banahaw"
@@ -48,6 +49,13 @@ SERVICES = [
     ("Hilot", "Massage", "Massage bed", 1, [("60 min", 60, 900), ("90 min", 90, 1250)]),
     ("Foot spa", "Foot care", "Foot spa chair", 1, [("45 min", 45, 500)]),
     ("Couples massage", "Massage", "Massage bed", 2, [("60 min", 60, 1500), ("90 min", 90, 2100)]),
+    (
+        "Home massage",
+        "Home service",
+        "Massage bed",
+        1,
+        [("60 min", 60, 1200), ("90 min", 90, 1600)],
+    ),
 ]
 
 DESCRIPTIONS = {
@@ -55,16 +63,25 @@ DESCRIPTIONS = {
     "Hilot": "Traditional Filipino healing massage with warm banana leaves and coconut oil.",
     "Foot spa": "Warm soak, scrub and foot massage. Includes nail trim.",
     "Couples massage": "Two guests side by side in the couples room, one therapist each.",
+    "Home massage": "Swedish or hilot at the client's home. The therapist brings oils and linen.",
 }
 
 # name, gender, colour, services they can do
 THERAPISTS = [
-    ("Ana", "female", "#e07a5f", ["Swedish massage", "Hilot", "Couples massage"]),
-    ("Ben", "male", "#3d85c6", ["Swedish massage", "Couples massage"]),
+    ("Ana", "female", "#e07a5f", ["Swedish massage", "Hilot", "Couples massage", "Home massage"]),
+    ("Ben", "male", "#3d85c6", ["Swedish massage", "Couples massage", "Home massage"]),
     ("Carla", "female", "#81b29a", ["Hilot", "Foot spa"]),
     ("Dante", "male", "#f2a541", ["Hilot", "Swedish massage"]),
     ("Elena", "female", "#9b5de5", ["Foot spa", "Swedish massage", "Couples massage"]),
     ("Faye", "female", "#00a6a6", ["Swedish massage", "Hilot", "Foot spa", "Couples massage"]),
+]
+
+
+# Add-ons: name, minutes, price, therapist commission.
+ADDONS = [
+    ("Ventosa", 30, 350, 70),
+    ("Hot stones", 15, 250, 50),
+    ("Foot scrub", 15, 200, 40),
 ]
 
 
@@ -132,6 +149,7 @@ def seed_demo(password: str = DEMO_PASSWORD) -> bool:
                 bed_type_id=bed_types[bed_type].id,
                 guest_count=guests,
                 buffer_after_min=20,
+                home_service=category == "Home service",
             )
             session.add(svc)
             session.flush()
@@ -149,6 +167,19 @@ def seed_demo(password: str = DEMO_PASSWORD) -> bool:
                         commission=default_commission(minutes),
                     )
                 )
+
+        ensure_placeholder(session, tid)
+        for n, (name, minutes, price, commission) in enumerate(ADDONS):
+            session.add(
+                Addon(
+                    tenant_id=tid,
+                    name=name,
+                    duration_min=minutes,
+                    price=Decimal(price),
+                    commission=Decimal(commission),
+                    sort_order=n,
+                )
+            )
 
         today = datetime.now(tz).date()
         for name, gender, colour, skills in THERAPISTS:

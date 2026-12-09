@@ -60,9 +60,7 @@ def _merge_member_options() -> None:
             continue
         service_id, length = key
         taken = conn.scalar(
-            sa.text(
-                "SELECT count(*) FROM service_variants WHERE service_id = :s AND label = :l"
-            ),
+            sa.text("SELECT count(*) FROM service_variants WHERE service_id = :s AND label = :l"),
             {"s": service_id, "l": length},
         )
         conn.execute(
@@ -99,7 +97,9 @@ def _merge_member_options() -> None:
                     {"t": n.tenant_id, "b": b.branch_id, "v": n.id, "p": b.price},
                 )
         conn.execute(
-            sa.text("UPDATE service_variants SET active = false, updated_at = now() WHERE id = :id"),
+            sa.text(
+                "UPDATE service_variants SET active = false, updated_at = now() WHERE id = :id"
+            ),
             {"id": mem.id},
         )
 

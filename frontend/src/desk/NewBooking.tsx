@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import type { FormEvent } from 'react'
 import { api, isMember, priceAt } from '../api'
-import type { Booking, BookingType, Channel, Client, GuestWish, PreferredGender, Price, Room, Service, Slot, Therapist } from '../api'
+import type { Booking, BookingType, BranchAddon, Channel, Client, GuestWish, PreferredGender, Price, Room, Service, Slot, Therapist } from '../api'
 import { Drawer, ErrorNote, Field } from '../components/ui'
 import { useAction, useLoad } from '../components/hooks'
 import { useBusinessDay } from '../auth'
@@ -29,9 +29,46 @@ interface GuestForm {
   variantId: string
   /** Minutes after the booking's start (Multiple only). */
   offset: number
+  /** Add-ons right after this guest's service (the same one may be added twice). */
+  addonIds: string[]
 }
 
-const NO_GUEST: GuestForm = { therapistId: '', gender: '', name: '', roomId: '', variantId: '', offset: 0 }
+const NO_GUEST: GuestForm = { therapistId: '', gender: '', name: '', roomId: '', variantId: '', offset: 0, addonIds: [] }
+
+/** An add-on's price at this branch. */
+const addonPrice = (a: BranchAddon) => Number(a.branch_price ?? a.default_price)
+
+/** The add-ons picked for one guest, each removable, and a picker to add more. */
+function AddonPicker({ offered, value, onChange }: { offered: BranchAddon[]; value: string[]; onChange: (ids: string[]) => void }) {
+  const byId = new Map(offered.map((a) => [a.addon_id, a]))
+  return (
+    <div className="field addon-picker">
+      <span className="field-label">Add-ons</span>
+      <div className="addon-chips">
+        {value.map((id, n) => {
+          const a = byId.get(id)
+          if (!a) return null
+          return (
+            <span key={`${id}-${n}`} className="chip">
+              {a.name} · {a.duration_min} min · {peso(addonPrice(a))}
+              <button type="button" aria-label={`Remove ${a.name}`} onClick={() => onChange(value.filter((_, j) => j !== n))}>
+                ×
+              </button>
+            </span>
+          )
+        })}
+        <select value="" aria-label="Add an add-on" onChange={(e) => e.target.value && onChange([...value, e.target.value])}>
+          <option value="">+ Add-on…</option>
+          {offered.map((a) => (
+            <option key={a.addon_id} value={a.addon_id}>
+              {a.name} · {a.duration_min} min · {peso(addonPrice(a))}
+            </option>
+          ))}
+        </select>
+      </div>
+    </div>
+  )
+}
 
 /** "Starts" choices for a guest of a Multiple booking: with the group, or up to 3 h later. */
 const OFFSETS = [0, 15, 30, 45, 60, 75, 90, 105, 120, 150, 180]
@@ -136,13 +173,14 @@ export default function NewBooking({
 }) {
   const setup = useLoad(
     async () => {
-      const [channels, prices, services, therapists, rooms] = await Promise.all([
+      const [channels, prices, services, therapists, rooms, addons] = await Promise.all([
         api<Channel[]>('/channels'),
         api<Price[]>(`/branches/${branchId}/prices`),
         api<Service[]>('/services'),
         api<Therapist[]>(`/branches/${branchId}/therapists`),
         // Offline with no saved copy: no room picker, the system picks the bed.
         api<Room[]>(`/branches/${branchId}/rooms`).catch(() => [] as Room[]),
+        api<BranchAddon[]>(`/branches/${branchId}/addons`).catch(() => [] as BranchAddon[]),
       ])
       return {
         channels: channels.filter((c) => c.active),
@@ -150,6 +188,7 @@ export default function NewBooking({
         services,
         therapists,
         rooms: rooms.filter((r) => r.active && r.beds.some((b) => b.active)),
+        addons: addons.filter((a) => a.active && a.offered),
       }
     },
     [branchId],
@@ -171,6 +210,9 @@ export default function NewBooking({
   // Couple: the couples room or joined pair the desk picked ('' = any).
   const [spaceKey, setSpaceKey] = useState('')
   const [notes, setNotes] = useState('')
+  // Home service: where the therapist goes ('' until typed: the client's saved address shows).
+  const [addressText, setAddress] = useState<string | null>(null)
+  const [transportFee, setTransportFee] = useState('')
   const { busy, error, run } = useAction()
 
   const channel = channelId || (start.walkIn ? walkInChannel?.id : setup.data?.channels.find((c) => c.code === 'phone')?.id) || ''
@@ -178,7 +220,9 @@ export default function NewBooking({
   const service = setup.data?.services.find((s) => s.id === price?.service_id)
   // A couples service (one price for two) is always booked as a Couple.
   const couplesService = service?.guest_count === 2
-  const bookingType: BookingType = couplesService ? 'couple' : chosenType
+  // At the client's place: a therapist only, no room (so no Couple either).
+  const isHome = Boolean(price?.home_service)
+  const bookingType: BookingType = couplesService ? 'couple' : isHome && chosenType === 'couple' ? 'single' : chosenType
   // Couple: two guests side by side in a couples room or two joined linked rooms.
   const couple = bookingType === 'couple'
   // Multiple: several guests, each with their own therapist and bed, all starting together.
@@ -193,7 +237,9 @@ export default function NewBooking({
   // Today only therapists the desk has clocked in can take guests.
   const skilledFor = useMemo(() => {
     const all = (setup.data?.therapists ?? []).filter((t) => t.active && (!isToday || t.clocked_in))
-    return (serviceId: string | undefined) => all.filter((t) => !serviceId || t.skill_service_ids.includes(serviceId))
+    const open = new Set((setup.data?.services ?? []).filter((x) => x.placeholder).map((x) => x.id))
+    // A time slot whose service is chosen later can go to any therapist.
+    return (serviceId: string | undefined) => all.filter((t) => !serviceId || open.has(serviceId) || t.skill_service_ids.includes(serviceId))
   }, [setup.data, isToday])
   const skilled = useMemo(() => skilledFor(service?.id), [skilledFor, service])
   const clockedInCount = (setup.data?.therapists ?? []).filter((t) => t.active && t.clocked_in).length
@@ -214,6 +260,8 @@ export default function NewBooking({
     [guests, guestCount, group, males, females, skilledFor, setup.data, perGuest, variantId, service],
   )
   const rooms = useMemo(() => setup.data?.rooms ?? [], [setup.data])
+  const offeredAddons = useMemo(() => setup.data?.addons ?? [], [setup.data])
+  const addonById = useMemo(() => new Map(offeredAddons.map((a) => [a.addon_id, a])), [offeredAddons])
   const spaces = useMemo(() => coupleSpaces(rooms), [rooms])
   const space = couple ? spaces.find((x) => x.key === spaceKey) : undefined
   const wishes: GuestWish[] = useMemo(
@@ -228,9 +276,10 @@ export default function NewBooking({
           room_id: roomId,
           variant_id: g.variantId && g.variantId !== variantId ? g.variantId : null,
           offset_min: g.offset,
+          extra_min: g.addonIds.reduce((m, id) => m + (addonById.get(id)?.duration_min ?? 0), 0),
         }
       }),
-    [shownGuests, bookingType, start.bedId, couple, space, variantId],
+    [shownGuests, bookingType, start.bedId, couple, space, variantId, addonById],
   )
   // Members pay the member price (the client who booked; in a group, their own place).
   const member = isMember(client, day)
@@ -239,14 +288,22 @@ export default function NewBooking({
   const unitPrice = charge ? Number(charge.price) : 0
   // A couples service has one price for both; otherwise every guest pays their service's price
   // (the client who booked pays the member price when there is one).
-  const total = couplesService
-    ? (memberPrice ?? unitPrice)
-    : shownGuests.reduce((sum, g, i) => {
+  const addonsTotal = shownGuests.reduce(
+    (sum, g) => sum + g.addonIds.reduce((s2, id) => s2 + (addonById.has(id) ? addonPrice(addonById.get(id)!) : 0), 0),
+    0,
+  )
+  const fee = isHome ? Math.max(Number(transportFee) || 0, 0) : 0
+  const total =
+    fee +
+    addonsTotal +
+    (couplesService
+      ? (memberPrice ?? unitPrice)
+      : shownGuests.reduce((sum, g, i) => {
         const p = priceOf(guestVariant(g))
         if (!p) return sum
         const c = priceAt(p)
         return sum + Number(i === 0 && member && c.member != null ? c.member : c.price)
-      }, 0)
+      }, 0))
 
   function chooseType(t: BookingType) {
     setChosenType(t)
@@ -292,6 +349,7 @@ export default function NewBooking({
     const byId = new Map((setup.data?.services ?? []).map((s) => [s.id, s]))
     const groups = new Map<string, Price[]>()
     for (const p of setup.data?.prices ?? []) {
+      if (p.placeholder || p.home_service) continue
       const category = byId.get(p.service_id)?.category?.trim() || ''
       groups.set(category, [...(groups.get(category) ?? []), p])
     }
@@ -299,6 +357,11 @@ export default function NewBooking({
       .sort(([a], [b]) => (a === '') !== (b === '') ? (a === '' ? 1 : -1) : a.localeCompare(b))
       .map(([category, options]) => [category || UNCATEGORISED, options] as const)
   }, [setup.data])
+  const slotOnly = useMemo(() => (setup.data?.prices ?? []).filter((p) => p.placeholder), [setup.data])
+  const homeMenu = useMemo(() => (setup.data?.prices ?? []).filter((p) => p.home_service && !p.placeholder), [setup.data])
+  // A guest's own service stays the same kind: home with home, spa with spa.
+  const guestMenu = isHome ? ([['Home service', homeMenu]] as const) : menu
+  const address = addressText ?? client?.address ?? ''
   const guestCountOf = (serviceId: string) => setup.data?.services.find((x) => x.id === serviceId)?.guest_count ?? 1
   const descriptions = useMemo(
     () => new Map((setup.data?.services ?? []).map((s) => [s.id, s.description ?? ''])),
@@ -328,10 +391,12 @@ export default function NewBooking({
             guest_client_id: i === 0 ? client.id : null,
             variant_id: wishes[i].variant_id ?? null,
             offset_min: wishes[i].offset_min ?? 0,
+            addon_ids: shownGuests[i].addonIds,
           })),
           notes: notes.trim() || null,
           check_in_now: start.walkIn,
           booking_type: bookingType,
+          ...(isHome ? { address: address.trim(), transport_fee: String(fee) } : {}),
         },
         client,
       )
@@ -369,12 +434,12 @@ export default function NewBooking({
           <fieldset className="segmented booking-type">
             <legend>Booking type</legend>
             {BOOKING_TYPES.map(([t, label]) => {
-              const disabled = couplesService && t !== 'couple'
+              const disabled = (couplesService && t !== 'couple') || (isHome && t === 'couple')
               return (
                 <label
                   key={t}
                   className={`seg${bookingType === t ? ' on' : ''}${disabled ? ' off' : ''}`}
-                  title={disabled ? `${service?.name} is a couples service` : undefined}
+                  title={disabled ? (isHome ? 'A home service has no couples room: book Multiple' : `${service?.name} is a couples service`) : undefined}
                 >
                   <input
                     type="radio"
@@ -422,9 +487,47 @@ export default function NewBooking({
                     ))}
                   </optgroup>
                 ))}
+                {!start.walkIn && homeMenu.length > 0 && (
+                  <optgroup label="Home service">
+                    {homeMenu.map((p) => (
+                      <option key={p.variant_id} value={p.variant_id} title={descriptions.get(p.service_id) || undefined}>
+                        {p.service_name} · {p.variant_label} · {optionPrice(p, member)}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                {!start.walkIn && slotOnly.length > 0 && (
+                  <optgroup label="Not decided yet">
+                    {slotOnly.map((p) => (
+                      <option key={p.variant_id} value={p.variant_id}>
+                        Service to be chosen at check-in · {p.variant_label}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
               </select>
             </Field>
+            {price?.placeholder && (
+              <p className="note">
+                This holds a therapist and a bed for {price.variant_label}. Choose the service when the guest checks in; if it takes longer, the
+                booking is made longer when the time is free.
+              </p>
+            )}
             {service?.description && <p className="service-description">{service.description}</p>}
+            {isHome && (
+              <>
+                <p className="note">
+                  The therapist goes to the client: no room is used, and the therapist is away {service?.travel_min ?? 60} min before and after for
+                  travel.
+                </p>
+                <Field label="Client's address">
+                  <textarea rows={2} value={address} onChange={(e) => setAddress(e.target.value)} placeholder="House no., street, barangay, city" required />
+                </Field>
+                <Field label="Transport fee (₱, optional)">
+                  <input type="number" min="0" step="1" value={transportFee} onChange={(e) => setTransportFee(e.target.value)} placeholder="0" />
+                </Field>
+              </>
+            )}
             {client && member && charge && (
               <p className="member-note">
                 <span className="badge member">Member</span> {client.name} (no. {client.membership_no}){' '}
@@ -494,7 +597,7 @@ export default function NewBooking({
                         }}
                       >
                         <option value="">Same: {price.service_name} · {price.variant_label}</option>
-                        {menu.map(([category, options]) => (
+                        {guestMenu.map(([category, options]) => (
                           <optgroup key={category} label={category}>
                             {options
                               .filter((p) => p.variant_id !== variantId && guestCountOf(p.service_id) === 1)
@@ -537,7 +640,17 @@ export default function NewBooking({
                         ))}
                       </select>
                     </Field>
-                    {!couple && rooms.length > 0 && (
+                    {offeredAddons.length > 0 && (
+                      <AddonPicker
+                        offered={offeredAddons}
+                        value={g.addonIds}
+                        onChange={(ids) => {
+                          setGuest(i, { addonIds: ids })
+                          setSlot(null)
+                        }}
+                      />
+                    )}
+                    {!couple && !isHome && rooms.length > 0 && (
                       <Field label="Room">
                         <select value={g.roomId} onChange={(e) => setGuest(i, { roomId: e.target.value })}>
                           <option value="">{i === 0 && start.bedId && bookingType === 'single' ? `${names.bed(start.bedId)} (clicked)` : 'Any room'}</option>
@@ -590,7 +703,7 @@ export default function NewBooking({
           </Field>
 
           <div className="form-actions sticky-actions">
-            <button className="primary" disabled={busy || !client || !slot || !channel}>
+            <button className="primary" disabled={busy || !client || !slot || !channel || (isHome && !address.trim())}>
               {start.walkIn ? 'Book and check in' : 'Book'}
               {group && ` ${size} guests`}
               {couple && ' couple'}

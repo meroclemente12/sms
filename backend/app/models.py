@@ -260,6 +260,13 @@ class Service(TimestampMixin, Base):
     # 2 = couples service: two guests side by side in one couples room.
     guest_count: Mapped[int] = mapped_column(Integer, default=1)
     active: Mapped[bool] = mapped_column(Boolean, default=True)
+    # The hidden "Service to be chosen" (one per spa): holds a time slot with any therapist;
+    # the real service is chosen at check-in.
+    placeholder: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    # Done at the client's place: holds a therapist only (no room or bed), who is also
+    # away travel_min before and after.
+    home_service: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    travel_min: Mapped[int] = mapped_column(Integer, default=60, server_default="60")
 
     variants: Mapped[list[ServiceVariant]] = relationship(back_populates="service")
 
@@ -299,6 +306,39 @@ class BranchServicePrice(TimestampMixin, Base):
     price: Mapped[Decimal | None] = mapped_column(Numeric(10, 2))
     # This branch's member price. Empty = the option's member price (if any).
     member_price: Mapped[Decimal | None] = mapped_column(Numeric(10, 2))
+    offered: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+class Addon(TimestampMixin, Base):
+    """An extra the guest can add to a service (e.g. Ventosa 30 min): done by the same
+    therapist right after the service, so it makes the booking longer."""
+
+    __tablename__ = "addons"
+    __table_args__ = (CheckConstraint("duration_min >= 0", name="addon_duration"),)
+
+    id: Mapped[uuid.UUID] = _pk()
+    tenant_id: Mapped[uuid.UUID] = _tenant_fk()
+    name: Mapped[str] = mapped_column(String(100))
+    description: Mapped[str | None] = mapped_column(Text)
+    duration_min: Mapped[int] = mapped_column(Integer)
+    price: Mapped[Decimal] = mapped_column(Numeric(10, 2))
+    # Paid to the therapist each time they do it.
+    commission: Mapped[Decimal] = mapped_column(Numeric(10, 2), default=Decimal(0))
+    sort_order: Mapped[int] = mapped_column(Integer, default=0)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+class BranchAddonPrice(TimestampMixin, Base):
+    """A branch's own add-on price; ``offered = false`` hides the add-on there."""
+
+    __tablename__ = "branch_addon_prices"
+    __table_args__ = (UniqueConstraint("branch_id", "addon_id"),)
+
+    id: Mapped[uuid.UUID] = _pk()
+    tenant_id: Mapped[uuid.UUID] = _tenant_fk()
+    branch_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("branches.id", ondelete="CASCADE"))
+    addon_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("addons.id", ondelete="CASCADE"))
+    price: Mapped[Decimal | None] = mapped_column(Numeric(10, 2))
     offered: Mapped[bool] = mapped_column(Boolean, default=True)
 
 
@@ -382,6 +422,8 @@ class Client(TimestampMixin, Base):
     gender: Mapped[str | None] = mapped_column(String(10))
     notes: Mapped[str | None] = mapped_column(Text)
     allergies: Mapped[str | None] = mapped_column(Text)
+    # Last address used for a home service.
+    address: Mapped[str | None] = mapped_column(Text)
     # Set when the client joins the membership program (the number on their card).
     membership_no: Mapped[str | None] = mapped_column(String(30))
     # Last day the membership is good for. Empty = no end date.
@@ -476,6 +518,11 @@ class Booking(TimestampMixin, Base):
         String(10), default=BookingType.single, server_default=BookingType.single.value
     )
     notes: Mapped[str | None] = mapped_column(Text)
+    # Home service: where the therapist goes, and a fee added to the bill (no commission).
+    address: Mapped[str | None] = mapped_column(Text)
+    transport_fee: Mapped[Decimal] = mapped_column(
+        Numeric(10, 2), default=Decimal(0), server_default="0"
+    )
     created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
 
     # Guests in order: the client who booked first, then guest 2, 3...
@@ -516,7 +563,11 @@ class BookingItem(TimestampMixin, Base):
     position: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     service_variant_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("service_variants.id"))
     therapist_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("therapists.id"), index=True)
-    bed_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("beds.id"), index=True)
+    # Empty for a home service (no room or bed).
+    bed_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("beds.id"), index=True)
+    # Home service: the therapist is away this long before and after (in ``serving``,
+    # which a trigger keeps as the therapist's busy time).
+    travel_min: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     ends_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     blocked_from: Mapped[datetime] = mapped_column(DateTime(timezone=True))
@@ -532,7 +583,37 @@ class BookingItem(TimestampMixin, Base):
     at_member_price: Mapped[bool] = mapped_column(Boolean, default=False)
 
     booking: Mapped[Booking] = relationship(back_populates="items")
-    bed: Mapped[Bed] = relationship()
+    bed: Mapped[Bed | None] = relationship()
+    addons: Mapped[list[BookingItemAddon]] = relationship(
+        back_populates="item",
+        order_by="(BookingItemAddon.created_at, BookingItemAddon.id)",
+        cascade="all, delete-orphan",
+    )
+
+    @property
+    def addon_total(self) -> Decimal:
+        return sum((a.price for a in self.addons), Decimal(0))
+
+
+class BookingItemAddon(TimestampMixin, Base):
+    """An add-on on one guest's service. Name, minutes, price and commission are copied
+    when added, so a later change in Setup does not rewrite the bill or past pay."""
+
+    __tablename__ = "booking_item_addons"
+
+    id: Mapped[uuid.UUID] = _pk()
+    tenant_id: Mapped[uuid.UUID] = _tenant_fk()
+    booking_item_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("booking_items.id", ondelete="CASCADE"), index=True
+    )
+    addon_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("addons.id"))
+    name: Mapped[str] = mapped_column(String(100))
+    duration_min: Mapped[int] = mapped_column(Integer)
+    price: Mapped[Decimal] = mapped_column(Numeric(10, 2))
+    commission: Mapped[Decimal] = mapped_column(Numeric(10, 2), default=Decimal(0))
+    added_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
+
+    item: Mapped[BookingItem] = relationship(back_populates="addons")
 
 
 class BookingEvent(Base):
@@ -614,6 +695,11 @@ class Payment(TimestampMixin, Base):
     checked_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
     checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     check_note: Mapped[str | None] = mapped_column(Text)
+    # Taken before the visit (booking still booked or confirmed): off the bill at check-out.
+    deposit: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    # Given back when the booking was cancelled (see FundTransaction.payment_id).
+    refunded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    refunded_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
 
     method: Mapped[PaymentMethod] = relationship()
 
@@ -831,6 +917,10 @@ class FundTransaction(TimestampMixin, Base):
     # A therapist's weekly pay (see app.pay), paid for the week starting pay_week_start.
     therapist_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("therapists.id"))
     pay_week_start: Mapped[date | None] = mapped_column(Date)
+    # A deposit given back to a guest (money out of the account the deposit went into).
+    payment_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("payments.id", ondelete="SET NULL"), index=True
+    )
 
 
 class ScheduleKind(enum.StrEnum):

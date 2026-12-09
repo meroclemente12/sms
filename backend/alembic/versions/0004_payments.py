@@ -21,8 +21,12 @@ TABLES = ("payment_methods", "payments")
 
 def _common() -> list[sa.Column]:
     return [
-        sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
-        sa.Column("updated_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+        sa.Column(
+            "created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
+        ),
+        sa.Column(
+            "updated_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
+        ),
         sa.Column("attributes", postgresql.JSONB(), server_default="{}", nullable=False),
     ]
 
@@ -36,8 +40,12 @@ def upgrade() -> None:
     op.create_table(
         "payment_methods",
         sa.Column("id", sa.UUID(), primary_key=True),
-        sa.Column("tenant_id", sa.UUID(), sa.ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False),
-        sa.Column("branch_id", sa.UUID(), sa.ForeignKey("branches.id", ondelete="CASCADE"), nullable=False),
+        sa.Column(
+            "tenant_id", sa.UUID(), sa.ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
+        ),
+        sa.Column(
+            "branch_id", sa.UUID(), sa.ForeignKey("branches.id", ondelete="CASCADE"), nullable=False
+        ),
         sa.Column("name", sa.String(100), nullable=False),
         sa.Column("kind", sa.String(20), nullable=False),
         sa.Column("needs_reference", sa.Boolean(), nullable=False),
@@ -53,15 +61,24 @@ def upgrade() -> None:
     op.create_table(
         "payments",
         sa.Column("id", sa.UUID(), primary_key=True),
-        sa.Column("tenant_id", sa.UUID(), sa.ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False),
+        sa.Column(
+            "tenant_id", sa.UUID(), sa.ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
+        ),
         sa.Column("branch_id", sa.UUID(), sa.ForeignKey("branches.id"), nullable=False),
-        sa.Column("booking_id", sa.UUID(), sa.ForeignKey("bookings.id", ondelete="CASCADE"), nullable=False),
+        sa.Column(
+            "booking_id",
+            sa.UUID(),
+            sa.ForeignKey("bookings.id", ondelete="CASCADE"),
+            nullable=False,
+        ),
         sa.Column("method_id", sa.UUID(), sa.ForeignKey("payment_methods.id"), nullable=False),
         sa.Column("amount", sa.Numeric(10, 2), nullable=False),
         sa.Column("reference", sa.String(100)),
         sa.Column("status", sa.String(20), nullable=False),
         sa.Column("recorded_by", sa.UUID(), sa.ForeignKey("users.id")),
-        sa.Column("recorded_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+        sa.Column(
+            "recorded_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
+        ),
         sa.Column("checked_by", sa.UUID(), sa.ForeignKey("users.id")),
         sa.Column("checked_at", sa.DateTime(timezone=True)),
         sa.Column("check_note", sa.Text()),
@@ -105,4 +122,6 @@ def downgrade() -> None:
     op.drop_table("payment_methods")
     op.execute("UPDATE users SET role = 'front_desk' WHERE role = 'accountant'")
     op.drop_constraint("role_allowed", "users", type_="check")
-    op.create_check_constraint("role_allowed", "users", "role IN ('front_desk', 'manager', 'admin')")
+    op.create_check_constraint(
+        "role_allowed", "users", "role IN ('front_desk', 'manager', 'admin')"
+    )
