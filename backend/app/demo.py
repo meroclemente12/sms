@@ -36,7 +36,7 @@ from app.models import (
     UserRole,
 )
 from app.pay import clock_in, default_commission
-from app.scheduling import GuestRequest, GuestWish, create_booking, pick_pairs
+from app.scheduling import GuestRequest, GuestWish, create_booking, ensure_placeholder, pick_pairs
 from app.security import hash_password
 
 DEMO_SLUG = "banahaw"
@@ -159,6 +159,7 @@ def seed_demo(password: str = DEMO_PASSWORD) -> bool:
                     )
                 )
 
+        ensure_placeholder(session, tid)
         for n, (name, minutes, price, commission) in enumerate(ADDONS):
             session.add(
                 Addon(

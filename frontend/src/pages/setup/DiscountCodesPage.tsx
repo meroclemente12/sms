@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { FormEvent } from 'react'
-import { api } from '../../api'
+import { api, realServices } from '../../api'
 import type { Branch, DiscountCode, DiscountCodeIn, DiscountUse, Service } from '../../api'
 import { useAuth } from '../../auth'
 import { Card, Empty, ErrorNote, Field, StatusPill } from '../../components/ui'
@@ -346,7 +346,7 @@ export default function DiscountCodesPage() {
   const [showOff, setShowOff] = useState(false)
   const codes = useLoad(() => api<DiscountCode[]>(`/discount-codes?include_inactive=${showOff}`), [showOff])
   const branches = useLoad(() => api<Branch[]>('/branches'), [])
-  const services = useLoad(() => api<Service[]>('/services'), [])
+  const services = useLoad(() => api<Service[]>('/services').then(realServices), [])
   const add = useAction()
   const [formKey, setFormKey] = useState(0)
   const mine = new Set(me?.branches.map((b) => b.id))

@@ -27,7 +27,7 @@ from datetime import datetime, timedelta
 from decimal import ROUND_DOWN, Decimal
 from itertools import combinations, product
 
-from sqlalchemy import and_, exists, func, not_, or_, select, text
+from sqlalchemy import and_, exists, func, not_, or_, select, text, true
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased
 
@@ -116,6 +116,62 @@ class GuestPlan:
     @property
     def service(self) -> Service:
         return self.variant.service
+
+
+PLACEHOLDER_NAME = "Service to be chosen"
+PLACEHOLDER_MINUTES = (60, 90, 120)
+
+
+def ensure_placeholder(session: Session, tenant_id: uuid.UUID) -> Service | None:
+    """The spa's hidden "Service to be chosen", made on first need (it needs a bed type)."""
+    from app.models import BedType
+
+    found = session.scalar(
+        select(Service).where(Service.tenant_id == tenant_id, Service.placeholder.is_(True))
+    )
+    if found is not None:
+        return found
+    bed_type = session.scalar(
+        select(BedType.id)
+        .outerjoin(Service, Service.bed_type_id == BedType.id)
+        .where(BedType.tenant_id == tenant_id)
+        .group_by(BedType.id)
+        .order_by(func.count(Service.id).desc(), BedType.id)
+        .limit(1)
+    )
+    if bed_type is None:
+        return None
+    svc = Service(
+        tenant_id=tenant_id,
+        name=PLACEHOLDER_NAME,
+        bed_type_id=bed_type,
+        buffer_before_min=0,
+        buffer_after_min=20,
+        guest_count=1,
+        placeholder=True,
+    )
+    session.add(svc)
+    session.flush()
+    for minutes in PLACEHOLDER_MINUTES:
+        session.add(
+            ServiceVariant(
+                tenant_id=tenant_id,
+                service_id=svc.id,
+                label=f"{minutes} min",
+                duration_min=minutes,
+                default_price=Decimal(0),
+                commission=Decimal(0),
+            )
+        )
+    session.flush()
+    return svc
+
+
+def has_placeholder(session: Session, booking: Booking) -> bool:
+    """Some guest's service is still to be chosen."""
+    return any(
+        session.get(ServiceVariant, i.service_variant_id).service.placeholder for i in booking.items
+    )
 
 
 def _variant(session: Session, variant_id: uuid.UUID) -> ServiceVariant:
@@ -228,7 +284,10 @@ def free_therapists(
         .where(
             Therapist.branch_id == branch_id,
             Therapist.active.is_(True),
-            exists().where(
+            # A slot whose service is chosen later can go to any therapist.
+            true()
+            if service.placeholder
+            else exists().where(
                 TherapistSkill.therapist_id == Therapist.id,
                 TherapistSkill.service_id == service.id,
             ),
@@ -1178,6 +1237,7 @@ def reschedule(
     before = {
         "starts_at": old_start.isoformat(),
         "variant_id": str(old_variants[0]),
+        "variants": [str(v) for v in old_variants],
         "therapists": [str(i.therapist_id) for i in items],
         "beds": [str(i.bed_id) for i in items],
     }
@@ -1236,6 +1296,7 @@ def reschedule(
                         "to": {
                             "starts_at": starts_at.isoformat(),
                             "variant_id": str(first.id),
+                            "variants": [str(v.id) for v in new_variants],
                             "therapists": [str(p.therapist_id) for p in pairs],
                             "beds": [str(p.bed_id) for p in pairs],
                         },

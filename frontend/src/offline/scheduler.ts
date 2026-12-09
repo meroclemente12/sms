@@ -96,7 +96,7 @@ function freeTherapists(ctx: Ctx, service: Service, w: Window, therapistId?: str
   const load = (id: string) => items.filter((it) => it.therapist_id === id && Math.abs(Date.parse(it.starts_at) - w.start) < 24 * 60 * MIN).length
   return ctx.pack.therapists
     .filter((t) => {
-      if (!t.active || !t.skill_service_ids.includes(service.id)) return false
+      if (!t.active || (!service.placeholder && !t.skill_service_ids.includes(service.id))) return false
       if (therapistId && t.id !== therapistId) return false
       if (gender && t.gender !== gender) return false
       const bt = onBoard.get(t.id)

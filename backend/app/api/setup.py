@@ -43,6 +43,7 @@ from app.models import (
     TimeBlock,
 )
 from app.pay import branch_today, clocked_in_today, default_commission
+from app.scheduling import ensure_placeholder
 
 router = APIRouter(tags=["setup"])
 
@@ -189,6 +190,7 @@ def create_bed_type(ctx: AdminSession, body: BedTypeIn) -> BedType:
     bt = BedType(tenant_id=staff.tenant_id, name=body.name.strip())
     session.add(bt)
     _flush(session)
+    ensure_placeholder(session, staff.tenant_id)  # the first bed type makes it possible
     return bt
 
 
@@ -478,6 +480,9 @@ class ServiceOut(Out):
     buffer_after_min: int
     guest_count: int
     active: bool
+    placeholder: bool = Field(
+        default=False, description="The hidden 'Service to be chosen' (time slot only)"
+    )
     variants: list[VariantOut]
 
 
@@ -538,6 +543,7 @@ def update_variant(ctx: AdminSession, variant_id: uuid.UUID, body: VariantIn) ->
 class PriceOut(BaseModel):
     service_id: uuid.UUID
     service_name: str
+    placeholder: bool = Field(default=False, description="Time slot only; service chosen later")
     variant_id: uuid.UUID
     variant_label: str
     default_price: Decimal
@@ -559,6 +565,7 @@ class PriceIn(BaseModel):
 def list_prices(ctx: StaffSession, branch_id: uuid.UUID) -> list[PriceOut]:
     session, staff = ctx
     ensure_branch(session, staff, branch_id)
+    ensure_placeholder(session, staff.tenant_id)
     overrides = {
         p.service_variant_id: p
         for p in session.scalars(
@@ -578,6 +585,7 @@ def list_prices(ctx: StaffSession, branch_id: uuid.UUID) -> list[PriceOut]:
             PriceOut(
                 service_id=svc.id,
                 service_name=svc.name,
+                placeholder=svc.placeholder,
                 variant_id=v.id,
                 variant_label=v.label,
                 default_price=v.default_price,

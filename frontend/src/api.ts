@@ -214,8 +214,13 @@ export interface Service {
   buffer_after_min: number
   guest_count: 1 | 2
   active: boolean
+  /** The hidden "Service to be chosen": books a time slot, the service is picked at check-in. */
+  placeholder?: boolean
   variants: Variant[]
 }
+
+/** Leaves out the hidden "Service to be chosen" (Setup screens). */
+export const realServices = (ss: Service[]) => ss.filter((s) => !s.placeholder)
 
 export interface Price {
   service_id: string
@@ -228,6 +233,8 @@ export interface Price {
   default_member_price: string | null
   branch_member_price: string | null
   offered: boolean
+  /** "Service to be chosen": a time slot only. */
+  placeholder?: boolean
 }
 
 /** Price and member price at a branch (member price null = members pay the normal price). */

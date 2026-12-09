@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api, priceAt } from '../api'
-import type { Booking, BookingEvent, BookingItem, BookingStatus, BranchAddon, Channel, Price, Room, Slot, Therapist } from '../api'
+import type { Booking, BookingEvent, BookingItem, BookingStatus, BranchAddon, Channel, Price, Room, Service, Slot, Therapist } from '../api'
 import { Drawer, ErrorNote, Field, StatusBadge } from '../components/ui'
 import { useAction, useLoad } from '../components/hooks'
 import { useBusinessDay } from '../auth'
@@ -264,7 +264,7 @@ export default function BookingDrawer({
                   Complete and check out
                 </button>
               )}
-              {MOVABLE.includes(b.status) && <button onClick={() => setMode('swap')}>Change therapist or room</button>}
+              {MOVABLE.includes(b.status) && <button onClick={() => setMode('swap')}>Change therapist, room or service</button>}
               {MOVABLE.includes(b.status) && <button onClick={() => setMode('move')}>Change time</button>}
               {b.status !== 'cancelled' && b.status !== 'conflict' && (
                 <button onClick={() => setMode('edit')}>Edit notes or channel</button>
@@ -331,7 +331,7 @@ export default function BookingDrawer({
             />
           )}
 
-          <History events={b.events} tz={tz} names={names} />
+          <History events={b.events} items={b.items} tz={tz} names={names} />
         </div>
       )}
     </Drawer>
@@ -408,21 +408,46 @@ function SwapForm({
 }) {
   const business = useBusinessDay()
   const setup = useLoad(async () => {
-    const [therapists, rooms] = await Promise.all([
+    const [therapists, rooms, prices, services] = await Promise.all([
       api<Therapist[]>(`/branches/${booking.branch_id}/therapists`),
       api<Room[]>(`/branches/${booking.branch_id}/rooms`).catch(() => [] as Room[]),
+      api<Price[]>(`/branches/${booking.branch_id}/prices`),
+      api<Service[]>('/services'),
     ])
-    return { therapists, rooms: rooms.filter((r) => r.active && r.beds.some((x) => x.active)) }
+    return { therapists, rooms: rooms.filter((r) => r.active && r.beds.some((x) => x.active)), prices: prices.filter((p) => p.offered), services }
   }, [booking.branch_id])
-  const [picked, setPicked] = useState(() => booking.items.map((i) => ({ therapistId: i.therapist_id, roomId: i.room_id })))
+  const variantOf = (i: BookingItem) => i.variant_id ?? booking.variant_id
+  const [picked, setPicked] = useState(() =>
+    booking.items.map((i) => ({ therapistId: i.therapist_id, roomId: i.room_id, variantId: variantOf(i) })),
+  )
   const { busy, error, run } = useAction()
   const couple = booking.booking_type === 'couple'
   const today = business.dayOf(booking.starts_at) === business.today()
-  const changed = picked.some((p, n) => p.therapistId !== booking.items[n].therapist_id || p.roomId !== booking.items[n].room_id)
+  const prices = setup.data?.prices ?? []
+  const isOpen = (variantId: string) => prices.some((p) => p.variant_id === variantId && p.placeholder)
+  const guestsOf = (serviceId: string) => setup.data?.services.find((x) => x.id === serviceId)?.guest_count ?? 1
+  // A couples service is one service for both guests: it is not changed guest by guest.
+  const couplesService = guestsOf(booking.service_id) === 2
+  const menu = prices.filter((p) => !p.placeholder && guestsOf(p.service_id) === 1)
+  const changed = picked.some(
+    (p, n) => p.therapistId !== booking.items[n].therapist_id || p.roomId !== booking.items[n].room_id || p.variantId !== variantOf(booking.items[n]),
+  )
+  const stillOpen = setup.data ? picked.some((p) => isOpen(p.variantId)) : false
   const overruled = booking.items.filter((i, n) => i.therapist_requested && picked[n].therapistId !== i.therapist_id)
 
   function set(n: number, patch: Partial<(typeof picked)[number]>) {
     setPicked((ps) => ps.map((p, j) => (j === n ? { ...p, ...patch } : p)))
+  }
+
+  function skilledIn(variantId: string) {
+    const serviceId = prices.find((p) => p.variant_id === variantId)?.service_id
+    return (t: Therapist) => !serviceId || isOpen(variantId) || t.skill_service_ids.includes(serviceId)
+  }
+
+  function chooseService(n: number, variantId: string) {
+    const current = setup.data?.therapists.find((t) => t.id === picked[n].therapistId)
+    // The therapist stays if they can do it; otherwise any free therapist who can.
+    set(n, { variantId, therapistId: current && skilledIn(variantId)(current) ? current.id : '' })
   }
 
   async function save() {
@@ -433,9 +458,10 @@ function SwapForm({
         guests: booking.items.map((i, n) => {
           const roomChanged = picked[n].roomId !== i.room_id
           return {
-            therapist_id: picked[n].therapistId,
+            therapist_id: picked[n].therapistId || null,
             bed_id: roomChanged ? null : i.bed_id,
             room_id: roomChanged ? picked[n].roomId : null,
+            variant_id: picked[n].variantId !== variantOf(i) ? picked[n].variantId : null,
           }
         }),
       })
@@ -445,40 +471,60 @@ function SwapForm({
 
   return (
     <div className="inline-form column">
-      <h3>{checkIn ? 'Check in' : 'Change therapist or room'}</h3>
-      {checkIn && <p className="muted small">Change the therapist or room if needed, then check in.</p>}
+      <h3>{checkIn ? 'Check in' : 'Change therapist, room or service'}</h3>
+      {checkIn && (
+        <p className="muted small">
+          {stillOpen ? 'Choose the service the guest wants, then check in.' : 'Change the therapist, room or service if needed, then check in.'}
+        </p>
+      )}
       {setup.data &&
         booking.items.map((i, n) => {
+          const fits = skilledIn(picked[n].variantId)
           // Today only clocked-in therapists can take a guest; the current one always shows.
           const choices = setup.data!.therapists.filter(
-            (t) =>
-              t.id === i.therapist_id ||
-              (t.active && t.skill_service_ids.includes(i.service_id ?? booking.service_id) && (!today || t.clocked_in)),
+            (t) => (t.id === i.therapist_id && fits(t)) || (t.active && fits(t) && (!today || t.clocked_in)),
           )
+          const open = isOpen(picked[n].variantId)
           return (
-            <div key={i.id} className="pair">
-              <Field label={booking.items.length > 1 ? `Guest ${n + 1} therapist` : 'Therapist'}>
-                <select value={picked[n].therapistId} onChange={(e) => set(n, { therapistId: e.target.value })}>
-                  {choices.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.name} ({t.gender === 'female' ? 'F' : t.gender === 'male' ? 'M' : '–'})
-                      {t.id === i.therapist_id ? ' · booked' : ''}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-              {!couple && setup.data!.rooms.length > 0 && (
-                <Field label="Room">
-                  <select value={picked[n].roomId} onChange={(e) => set(n, { roomId: e.target.value })}>
-                    {setup.data!.rooms.map((r) => (
-                      <option key={r.id} value={r.id}>
-                        {r.name}
-                        {r.id === i.room_id ? ` · ${i.bed_label}` : ''}
+            <div key={i.id} className="swap-guest">
+              {booking.items.length > 1 && <p className="guest-title">Guest {n + 1}</p>}
+              <div className="pair">
+                {!couplesService && (
+                  <Field label="Service">
+                    <select value={open ? '' : picked[n].variantId} onChange={(e) => chooseService(n, e.target.value)} required={open}>
+                      {open && <option value="">Choose the service…</option>}
+                      {menu.map((p) => (
+                        <option key={p.variant_id} value={p.variant_id}>
+                          {p.service_name} · {p.variant_label} · {peso(priceAt(p).price)}
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+                )}
+                <Field label="Therapist">
+                  <select value={picked[n].therapistId} onChange={(e) => set(n, { therapistId: e.target.value })}>
+                    <option value="">Any free therapist</option>
+                    {choices.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name} ({t.gender === 'female' ? 'F' : t.gender === 'male' ? 'M' : '–'})
+                        {t.id === i.therapist_id ? ' · booked' : ''}
                       </option>
                     ))}
                   </select>
                 </Field>
-              )}
+                {!couple && setup.data!.rooms.length > 0 && (
+                  <Field label="Room">
+                    <select value={picked[n].roomId} onChange={(e) => set(n, { roomId: e.target.value })}>
+                      {setup.data!.rooms.map((r) => (
+                        <option key={r.id} value={r.id}>
+                          {r.name}
+                          {r.id === i.room_id ? ` · ${i.bed_label}` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+                )}
+              </div>
             </div>
           )
         })}
@@ -488,7 +534,7 @@ function SwapForm({
         </p>
       )}
       <div className="form-actions">
-        <button className="primary" disabled={busy || !setup.data || (!checkIn && !changed)} onClick={() => void save()}>
+        <button className="primary" disabled={busy || !setup.data || (!checkIn && !changed) || (checkIn && stillOpen)} onClick={() => void save()}>
           {checkIn ? (changed ? 'Change and check in' : 'Check in') : 'Save'}
         </button>
         <button onClick={onBack}>Back</button>
@@ -608,7 +654,7 @@ const PAYMENT_EVENT: Record<string, string> = {
   'payment.reopened': 'Payment check reopened',
 }
 
-function History({ events, tz, names }: { events: BookingEvent[]; tz: string; names: Names }) {
+function History({ events, items, tz, names }: { events: BookingEvent[]; items: BookingItem[]; tz: string; names: Names }) {
   if (events.length === 0) return null
   return (
     <section className="history">
@@ -619,7 +665,7 @@ function History({ events, tz, names }: { events: BookingEvent[]; tz: string; na
             <span className="muted small">
               {longDayLabel(dayOf(e.occurred_at, tz))} {clockIn(e.occurred_at, tz)}
             </span>{' '}
-            <strong>{eventText(e, tz, names)}</strong>
+            <strong>{eventText(e, tz, names, items)}</strong>
             {e.user_name && <span className="muted"> by {e.user_name}</span>}
           </li>
         ))}
@@ -628,7 +674,7 @@ function History({ events, tz, names }: { events: BookingEvent[]; tz: string; na
   )
 }
 
-function eventText(e: BookingEvent, tz: string, names: Names): string {
+function eventText(e: BookingEvent, tz: string, names: Names, items: BookingItem[]): string {
   const p = e.payload
   if (e.event_type === 'booking.clash_fixed') {
     const to = p.to as { starts_at: string; therapists: string[] }
@@ -637,10 +683,18 @@ function eventText(e: BookingEvent, tz: string, names: Names): string {
       .join(' and ')}`
   }
   if (e.event_type === 'booking.rescheduled') {
-    const to = p.to as { starts_at: string; therapists: string[]; beds?: string[] }
-    const from = p.from as { starts_at: string; therapists: string[]; beds?: string[] } | undefined
+    const to = p.to as { starts_at: string; therapists: string[]; beds?: string[]; variants?: string[] }
+    const from = p.from as { starts_at: string; therapists: string[]; beds?: string[]; variants?: string[] } | undefined
     if (from && Date.parse(from.starts_at) === Date.parse(to.starts_at)) {
       const parts: string[] = []
+      if (to.variants && from.variants && from.variants.join() !== to.variants.join()) {
+        const label = (v: string) => {
+          const i = items.find((x) => x.variant_id === v)
+          return i?.service_name ? `${i.service_name} · ${i.variant_label}` : null
+        }
+        const changed = to.variants.filter((v, n) => v !== from.variants![n]).map(label)
+        parts.push(changed.every(Boolean) ? `service to ${[...new Set(changed)].join(' and ')}` : 'service')
+      }
       if (from.therapists.join() !== to.therapists.join()) parts.push(`therapist to ${to.therapists.map((t) => names.therapist(t)).join(' and ')}`)
       if (to.beds && from.beds?.join() !== to.beds.join()) parts.push(`bed to ${to.beds.map((x) => names.bed(x)).join(' and ')}`)
       if (parts.length) return `Changed ${parts.join(', ')}`

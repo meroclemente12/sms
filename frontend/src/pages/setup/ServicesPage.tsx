@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { FormEvent } from 'react'
-import { api } from '../../api'
+import { api, realServices } from '../../api'
 import { DEFAULT_COMMISSION } from '../../api'
 import type { BedType, MembershipSettings, Price, Service, Variant } from '../../api'
 import { useAuth } from '../../auth'
@@ -299,7 +299,7 @@ function AddVariant({ service, onDone }: { service: Service; onDone: () => void 
 
 function MenuCard({ bedTypes, onChanged }: { bedTypes: BedType[]; onChanged: () => void }) {
   const { isAdmin } = useAuth()
-  const { data, error, reload } = useLoad(() => api<Service[]>('/services'), [])
+  const { data, error, reload } = useLoad(() => api<Service[]>('/services').then(realServices), [])
   const [editing, setEditing] = useState<string | 'new' | null>(null)
   const done = () => {
     setEditing(null)
@@ -491,7 +491,7 @@ function PricesCard({ version }: { version: number }) {
   const { branch, canManage } = useAuth()
   const branchId = branch?.id
   const { data, error, reload } = useLoad(
-    () => (branchId ? api<Price[]>(`/branches/${branchId}/prices`) : Promise.resolve([])),
+    () => (branchId ? api<Price[]>(`/branches/${branchId}/prices`).then((ps) => ps.filter((p) => !p.placeholder)) : Promise.resolve([])),
     [branchId, version],
   )
   if (!branchId) return null

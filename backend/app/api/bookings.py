@@ -51,6 +51,7 @@ from app.scheduling import (
     create_booking,
     find_pairs,
     find_slots,
+    has_placeholder,
     pick_pairs,
     reprice_for_client,
     reschedule,
@@ -441,6 +442,11 @@ def post_booking(ctx: DeskSession, body: BookingIn) -> BookingOut:
                 raise HTTPException(409, "That booking id is already used")
             return _out(db, existing)
     _check_refs(db, body.client_id, body.channel_id)
+    chosen = {g.variant_id or body.variant_id for g in body.guests}
+    if body.check_in_now and any(
+        (v := db.get(ServiceVariant, vid)) is not None and v.service.placeholder for vid in chosen
+    ):
+        raise HTTPException(422, "Choose the service for a walk-in")
     try:
         pairs = pick_pairs(
             db,
@@ -585,6 +591,10 @@ def post_status(
     return _out(db, booking, with_events=True)
 
 
+# A booking that only holds a time slot needs its real service before these.
+SERVICE_NEEDED = (BookingStatus.checked_in, BookingStatus.in_service, BookingStatus.completed)
+
+
 def change_status(
     db: Session,
     staff: Staff,
@@ -602,6 +612,8 @@ def change_status(
         note["cancel_reason"] = body.reason
     if body.payments and to != BookingStatus.completed:
         raise HTTPException(422, "Payments are logged when the booking is completed")
+    if to in SERVICE_NEEDED and has_placeholder(db, booking):
+        raise HTTPException(422, "Choose the service first: this booking only holds a time slot")
     if body.payments:
         body.amount_paid = sum((p.amount for p in body.payments), Decimal(0))
     if body.amount_paid is not None and to == BookingStatus.completed:

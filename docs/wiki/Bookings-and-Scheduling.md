@@ -153,6 +153,24 @@ the slot.
 Check-out is `POST /bookings/{id}/status/completed` with the payment lines in the body
 (see [[Payments and Discounts]]). Walk-ins are booked from now and checked in at once.
 
+## Reservations without a service (time slot only)
+
+Some callers only want to hold a time. Every tenant has one hidden service flagged
+`services.placeholder = true`, named "Service to be chosen", with 60, 90 and 120 min
+options at ₱0 (migration 0020; `scheduling.ensure_placeholder()` recreates it for new
+tenants when beds or prices are first set up). The desk books it like any service from
+the "Not decided yet" group on New Booking (not for walk-ins). It holds a therapist and a
+bed; the skill check is skipped, so any therapist can be held.
+
+- Setup screens, discount codes and therapist skills never list it (`realServices()`).
+- Check-in is refused while any guest still has it (`SERVICE_NEEDED`, HTTP 409). The
+  check-in panel asks for a service per guest and reschedules at the same start time
+  with the chosen service, so the price, length and therapist skill are checked then.
+  If the real service is longer and the time is free the booking just grows; otherwise
+  the desk gets the usual "taken" message and must pick another therapist, room or time.
+- Reschedule history (`booking.rescheduled`) records each guest's `variants` so the
+  drawer can show "Changed service to Hilot · 90 min".
+
 ## Day board
 
 `GET /branches/{id}/board?date=YYYY-MM-DD` returns everything the board draws for one

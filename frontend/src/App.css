@@ -2401,3 +2401,15 @@ button.att-button.has-files {
 .item-addons {
   margin-top: 4px;
 }
+
+/* Check-in panel: service, therapist and room wrap instead of running off the drawer. */
+.swap-guest .pair {
+  flex-wrap: wrap;
+}
+.swap-guest .pair > .field {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+.swap-guest .pair select {
+  width: 100%;
+}

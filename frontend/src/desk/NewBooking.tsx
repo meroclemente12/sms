@@ -232,7 +232,9 @@ export default function NewBooking({
   // Today only therapists the desk has clocked in can take guests.
   const skilledFor = useMemo(() => {
     const all = (setup.data?.therapists ?? []).filter((t) => t.active && (!isToday || t.clocked_in))
-    return (serviceId: string | undefined) => all.filter((t) => !serviceId || t.skill_service_ids.includes(serviceId))
+    const open = new Set((setup.data?.services ?? []).filter((x) => x.placeholder).map((x) => x.id))
+    // A time slot whose service is chosen later can go to any therapist.
+    return (serviceId: string | undefined) => all.filter((t) => !serviceId || open.has(serviceId) || t.skill_service_ids.includes(serviceId))
   }, [setup.data, isToday])
   const skilled = useMemo(() => skilledFor(service?.id), [skilledFor, service])
   const clockedInCount = (setup.data?.therapists ?? []).filter((t) => t.active && t.clocked_in).length
@@ -340,6 +342,7 @@ export default function NewBooking({
     const byId = new Map((setup.data?.services ?? []).map((s) => [s.id, s]))
     const groups = new Map<string, Price[]>()
     for (const p of setup.data?.prices ?? []) {
+      if (p.placeholder) continue
       const category = byId.get(p.service_id)?.category?.trim() || ''
       groups.set(category, [...(groups.get(category) ?? []), p])
     }
@@ -347,6 +350,7 @@ export default function NewBooking({
       .sort(([a], [b]) => (a === '') !== (b === '') ? (a === '' ? 1 : -1) : a.localeCompare(b))
       .map(([category, options]) => [category || UNCATEGORISED, options] as const)
   }, [setup.data])
+  const slotOnly = useMemo(() => (setup.data?.prices ?? []).filter((p) => p.placeholder), [setup.data])
   const guestCountOf = (serviceId: string) => setup.data?.services.find((x) => x.id === serviceId)?.guest_count ?? 1
   const descriptions = useMemo(
     () => new Map((setup.data?.services ?? []).map((s) => [s.id, s.description ?? ''])),
@@ -471,8 +475,23 @@ export default function NewBooking({
                     ))}
                   </optgroup>
                 ))}
+                {!start.walkIn && slotOnly.length > 0 && (
+                  <optgroup label="Not decided yet">
+                    {slotOnly.map((p) => (
+                      <option key={p.variant_id} value={p.variant_id}>
+                        Service to be chosen at check-in · {p.variant_label}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
               </select>
             </Field>
+            {price?.placeholder && (
+              <p className="note">
+                This holds a therapist and a bed for {price.variant_label}. Choose the service when the guest checks in; if it takes longer, the
+                booking is made longer when the time is free.
+              </p>
+            )}
             {service?.description && <p className="service-description">{service.description}</p>}
             {client && member && charge && (
               <p className="member-note">

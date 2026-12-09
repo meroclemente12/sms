@@ -260,6 +260,9 @@ class Service(TimestampMixin, Base):
     # 2 = couples service: two guests side by side in one couples room.
     guest_count: Mapped[int] = mapped_column(Integer, default=1)
     active: Mapped[bool] = mapped_column(Boolean, default=True)
+    # The hidden "Service to be chosen" (one per spa): holds a time slot with any therapist;
+    # the real service is chosen at check-in.
+    placeholder: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
 
     variants: Mapped[list[ServiceVariant]] = relationship(back_populates="service")
 
