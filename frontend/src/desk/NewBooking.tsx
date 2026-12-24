@@ -107,10 +107,14 @@ const UNCATEGORISED = 'Other services'
 
 type GenderFilter = '' | PreferredGender
 
-const BOOKING_TYPES: [BookingType, string][] = [
+/** What the desk picks: the three booking types, plus Home service (saved as single or group). */
+type DeskType = BookingType | 'home'
+
+const BOOKING_TYPES: [DeskType, string][] = [
   ['single', 'Single'],
   ['couple', 'Couple'],
   ['group', 'Multiple'],
+  ['home', 'Home service'],
 ]
 
 /** All / Male / Female: filters the therapist list and is the guest's gender wish. */
@@ -201,8 +205,8 @@ export default function NewBooking({
   const business = useBusinessDay()
   const [day, setDay] = useState(start.walkIn ? business.today() : start.day)
   const [guests, setGuests] = useState<GuestForm[]>([{ ...NO_GUEST, therapistId: start.therapistId ?? '' }])
-  const [chosenType, setChosenType] = useState<BookingType>('single')
-  // Guests in a Multiple (group) booking: 2 to 12.
+  const [chosenType, setChosenType] = useState<DeskType>('single')
+  // Guests in a Multiple (group) booking: 2 to 12; in a home service 1 to 12.
   const [size, setSize] = useState(2)
   const [males, setMales] = useState(0)
   const [females, setFemales] = useState(0)
@@ -220,9 +224,10 @@ export default function NewBooking({
   const service = setup.data?.services.find((s) => s.id === price?.service_id)
   // A couples service (one price for two) is always booked as a Couple.
   const couplesService = service?.guest_count === 2
-  // At the client's place: a therapist only, no room (so no Couple either).
-  const isHome = Boolean(price?.home_service)
-  const bookingType: BookingType = couplesService ? 'couple' : isHome && chosenType === 'couple' ? 'single' : chosenType
+  // Home service: the therapist goes to the client's place (no room). Only services tagged
+  // Home service in Setup are listed, and it is saved as a single or group booking.
+  const isHome = chosenType === 'home'
+  const bookingType: BookingType = couplesService ? 'couple' : chosenType === 'home' ? (size > 1 ? 'group' : 'single') : chosenType
   // Couple: two guests side by side in a couples room or two joined linked rooms.
   const couple = bookingType === 'couple'
   // Multiple: several guests, each with their own therapist and bed, all starting together.
@@ -305,13 +310,17 @@ export default function NewBooking({
         return sum + Number(i === 0 && member && c.member != null ? c.member : c.price)
       }, 0))
 
-  function chooseType(t: BookingType) {
+  function chooseType(t: DeskType) {
+    // Home and spa services are separate menus: a service from the other one is cleared.
+    if ((t === 'home') !== isHome) setVariantId('')
+    if (t === 'home') changeSize(1, 1)
+    else if (t === 'group' && size < 2) changeSize(2)
     setChosenType(t)
     setSlot(null) // the desk picks a time again for the new type
   }
 
-  function changeSize(n: number) {
-    const next = Math.max(2, Math.min(MAX_GROUP, n))
+  function changeSize(n: number, min = isHome ? 1 : 2) {
+    const next = Math.max(min, Math.min(MAX_GROUP, n))
     setSize(next)
     const m = Math.min(males, next)
     setMales(m)
@@ -358,7 +367,11 @@ export default function NewBooking({
       .map(([category, options]) => [category || UNCATEGORISED, options] as const)
   }, [setup.data])
   const slotOnly = useMemo(() => (setup.data?.prices ?? []).filter((p) => p.placeholder), [setup.data])
-  const homeMenu = useMemo(() => (setup.data?.prices ?? []).filter((p) => p.home_service && !p.placeholder), [setup.data])
+  // Home service: only services tagged Home service in Setup, one guest each (no couples service).
+  const homeMenu = useMemo(() => {
+    const single = new Set((setup.data?.services ?? []).filter((x) => x.guest_count === 1).map((x) => x.id))
+    return (setup.data?.prices ?? []).filter((p) => p.home_service && !p.placeholder && single.has(p.service_id))
+  }, [setup.data])
   // A guest's own service stays the same kind: home with home, spa with spa.
   const guestMenu = isHome ? ([['Home service', homeMenu]] as const) : menu
   const address = addressText ?? client?.address ?? ''
@@ -433,19 +446,19 @@ export default function NewBooking({
 
           <fieldset className="segmented booking-type">
             <legend>Booking type</legend>
-            {BOOKING_TYPES.map(([t, label]) => {
-              const disabled = (couplesService && t !== 'couple') || (isHome && t === 'couple')
+            {BOOKING_TYPES.filter(([t]) => !(t === 'home' && (start.walkIn || homeMenu.length === 0))).map(([t, label]) => {
+              const disabled = couplesService && t !== 'couple'
               return (
                 <label
                   key={t}
-                  className={`seg${bookingType === t ? ' on' : ''}${disabled ? ' off' : ''}`}
-                  title={disabled ? (isHome ? 'A home service has no couples room: book Multiple' : `${service?.name} is a couples service`) : undefined}
+                  className={`seg${chosenType === t || (couplesService && t === 'couple') ? ' on' : ''}${disabled ? ' off' : ''}`}
+                  title={disabled ? `${service?.name} is a couples service` : undefined}
                 >
                   <input
                     type="radio"
                     name="booking-type"
                     value={t}
-                    checked={bookingType === t}
+                    checked={chosenType === t || (couplesService && t === 'couple')}
                     disabled={disabled}
                     onChange={() => chooseType(t)}
                   />
@@ -458,6 +471,11 @@ export default function NewBooking({
             <p className="muted small booking-type-note">
               Two guests side by side, in a couples room or two linked rooms joined into one.
               {couplesService && ` ${service?.name} is a couples service.`}
+            </p>
+          )}
+          {isHome && (
+            <p className="muted small booking-type-note">
+              The therapist goes to the client&apos;s place. Only services tagged Home service in Setup are listed.
             </p>
           )}
 
@@ -478,33 +496,34 @@ export default function NewBooking({
                 required
               >
                 <option value="">Choose a service…</option>
-                {menu.map(([category, options]) => (
-                  <optgroup key={category} label={category}>
-                    {options.map((p) => (
-                      <option key={p.variant_id} value={p.variant_id} title={descriptions.get(p.service_id) || undefined}>
-                        {p.service_name} · {p.variant_label} · {optionPrice(p, member)}
-                      </option>
-                    ))}
-                  </optgroup>
-                ))}
-                {!start.walkIn && homeMenu.length > 0 && (
-                  <optgroup label="Home service">
-                    {homeMenu.map((p) => (
-                      <option key={p.variant_id} value={p.variant_id} title={descriptions.get(p.service_id) || undefined}>
-                        {p.service_name} · {p.variant_label} · {optionPrice(p, member)}
-                      </option>
-                    ))}
-                  </optgroup>
-                )}
-                {!start.walkIn && slotOnly.length > 0 && (
-                  <optgroup label="Not decided yet">
-                    {slotOnly.map((p) => (
-                      <option key={p.variant_id} value={p.variant_id}>
-                        Service to be chosen at check-in · {p.variant_label}
-                      </option>
-                    ))}
-                  </optgroup>
-                )}
+                {isHome
+                  ? homeMenu.map((p) => (
+                    <option key={p.variant_id} value={p.variant_id} title={descriptions.get(p.service_id) || undefined}>
+                      {p.service_name} · {p.variant_label} · {optionPrice(p, member)}
+                    </option>
+                  ))
+                  : (
+                    <>
+                      {menu.map(([category, options]) => (
+                        <optgroup key={category} label={category}>
+                          {options.map((p) => (
+                            <option key={p.variant_id} value={p.variant_id} title={descriptions.get(p.service_id) || undefined}>
+                              {p.service_name} · {p.variant_label} · {optionPrice(p, member)}
+                            </option>
+                          ))}
+                        </optgroup>
+                      ))}
+                      {!start.walkIn && slotOnly.length > 0 && (
+                        <optgroup label="Not decided yet">
+                          {slotOnly.map((p) => (
+                            <option key={p.variant_id} value={p.variant_id}>
+                              Service to be chosen at check-in · {p.variant_label}
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
+                    </>
+                  )}
               </select>
             </Field>
             {price?.placeholder && (
@@ -553,14 +572,20 @@ export default function NewBooking({
                 </select>
               </Field>
             )}
-            {group && (
+            {(group || isHome) && (
               <div className="group-size">
                 <Count label="Guests" value={size} max={MAX_GROUP} onChange={changeSize} />
-                <Count label="Male therapists" value={males} max={size} onChange={(n) => changeCount('male', n)} />
-                <Count label="Female therapists" value={females} max={size} onChange={(n) => changeCount('female', n)} />
-                <p className="muted small group-any">
-                  {anyCount === 0 ? 'Every guest has a gender set.' : `${anyCount} with any therapist.`}
-                </p>
+                {group && (
+                  <>
+                    <Count label="Male therapists" value={males} max={size} onChange={(n) => changeCount('male', n)} />
+                    <Count label="Female therapists" value={females} max={size} onChange={(n) => changeCount('female', n)} />
+                  </>
+                )}
+                {group && (
+                  <p className="muted small group-any">
+                    {anyCount === 0 ? 'Every guest has a gender set.' : `${anyCount} with any therapist.`}
+                  </p>
+                )}
               </div>
             )}
             {isToday && (
