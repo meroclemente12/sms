@@ -7,6 +7,7 @@ The API reads its settings from environment variables (or `backend/.env`) throug
 | --- | --- | --- |
 | `ENVIRONMENT` | `development` | `production` turns on safety checks: the API refuses to start unless `JWT_SECRET` is set to a non-default value of 32+ characters |
 | `DATABASE_URL` | `postgresql+psycopg://banahaw:banahaw@localhost:5432/banahaw` | PostgreSQL connection. `postgres://` and `postgresql://` URLs (as Neon and Render show them) are rewritten to the psycopg 3 driver automatically |
+| `OWNER_DATABASE_URL` | empty (same as `DATABASE_URL`) | The database owner, for migrations and the CLI only. In production `DATABASE_URL` is the limited `banahaw_app` login |
 | `JWT_SECRET` | insecure dev value | HMAC key for sign-in tokens (HS256). Changing it signs everyone out |
 | `ACCESS_TOKEN_HOURS` | `12` | Token lifetime |
 | `CORS_ORIGINS` | `http://localhost:5173` | Comma-separated browser origins allowed to call the API |

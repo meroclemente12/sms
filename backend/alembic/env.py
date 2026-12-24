@@ -20,7 +20,8 @@ if config.config_file_name is not None:
 from app.config import settings
 from app.models import Base
 
-config.set_main_option("sqlalchemy.url", settings.database_url)
+# Migrations change the schema, so they run as the database owner.
+config.set_main_option("sqlalchemy.url", settings.owner_url.replace("%", "%%"))
 target_metadata = Base.metadata
 
 # other values from the config, defined by the needs of env.py,

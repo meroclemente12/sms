@@ -7,7 +7,7 @@ uv run python -m app.cli <command> ...        # local
 python -m app.cli <command> ...               # inside the Docker image / Render Shell
 ```
 
-They use `DATABASE_URL` like the API.
+They sign in as the database owner: `OWNER_DATABASE_URL`, or `DATABASE_URL` when that is empty.
 
 ## `clean-uploads`
 

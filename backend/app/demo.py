@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import select
 
 from app.cli import create_tenant
-from app.db import SessionLocal, set_tenant
+from app.db import OwnerSessionLocal, set_tenant
 from app.funds import add_default_accounts, ensure_categories
 from app.lifecycle import transition
 from app.models import (
@@ -87,7 +87,7 @@ ADDONS = [
 
 def seed_demo(password: str = DEMO_PASSWORD) -> bool:
     """Create the demo spa. Returns False if it already existed."""
-    with SessionLocal() as session:
+    with OwnerSessionLocal() as session:
         existing = session.scalar(select(Tenant.id).where(Tenant.slug == DEMO_SLUG))
     if existing:
         _add_accountant(existing, password)
@@ -95,7 +95,7 @@ def seed_demo(password: str = DEMO_PASSWORD) -> bool:
 
     tenant = create_tenant("Banahaw Heals", DEMO_SLUG, "owner@banahaw.ph", "Owner", password)
     tz = ZoneInfo(TZ)
-    with SessionLocal() as session, session.begin():
+    with OwnerSessionLocal() as session, session.begin():
         tid = tenant.id
         set_tenant(session, tid)
 
@@ -239,7 +239,7 @@ def seed_demo(password: str = DEMO_PASSWORD) -> bool:
 
 def _add_accountant(tenant_id, password: str) -> None:
     """Demo spas made before the accountant role existed get the accountant user too."""
-    with SessionLocal() as session, session.begin():
+    with OwnerSessionLocal() as session, session.begin():
         set_tenant(session, tenant_id)
         if session.scalar(select(User.id).where(User.email == "accounts@banahaw.ph")):
             return
@@ -269,7 +269,7 @@ SAMPLE_BOOKINGS = [
 
 def _sample_bookings(tenant_id, tz: ZoneInfo) -> None:
     """A few bookings today and tomorrow so the day board is not empty."""
-    with SessionLocal() as session, session.begin():
+    with OwnerSessionLocal() as session, session.begin():
         set_tenant(session, tenant_id)
         branch = session.scalar(select(Branch))
         clients = {c.name: c for c in session.scalars(select(Client))}

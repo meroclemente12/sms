@@ -15,10 +15,13 @@ CREATE POLICY tenant_isolation ON <table>
 only ever write, rows of the tenant set in `app.tenant_id`. If the setting is missing,
 nothing is visible.
 
-Table owners and superusers bypass RLS. Neon and Render connect as the owner, so
-**migration 0003** creates a `NOLOGIN` role `banahaw_app` with only
-`SELECT/INSERT/UPDATE/DELETE`, grants it to the connecting user, and the API switches to
-it at the start of every request:
+Table owners and superusers bypass RLS, so the API does not sign in as the owner.
+**Migration 0003** creates the role `banahaw_app` with only `SELECT/INSERT/UPDATE/DELETE`;
+in production it is given a password and the API signs in with it (`DATABASE_URL`),
+while the owner login (`OWNER_DATABASE_URL`) is used only by migrations and the CLI
+(deploy guide, step 7). **Migration 0025** makes `alembic_version` and `tenants`
+read-only for it. As a second layer, and for local setups where both URLs are the
+owner, the API also switches to the role at the start of every request:
 
 ```python
 # app/api/deps.py, staff_session()
@@ -30,7 +33,10 @@ with SessionLocal() as session, session.begin():
 
 Both are transaction-local (`SET LOCAL`, `set_config(..., true)`), so a pooled
 connection never leaks a tenant to the next request. Migrations and CLI commands run as
-the owner (CLI commands still call `set_tenant`).
+the owner through `OwnerSessionLocal` (CLI commands still call `set_tenant`). At start-up
+the API logs a warning if `DATABASE_URL` is a superuser, can bypass RLS or owns the
+tables (`app.db.login_role_problems`). `tests/test_db_login.py` fails if a table with
+`tenant_id` has no RLS policy.
 
 When you add a table: include `tenant_id`, add it to RLS in the migration (enable RLS +
 `tenant_isolation` policy), and check `banahaw_app` has privileges (the default
@@ -52,7 +58,13 @@ privileges from 0003 cover new tables created by the same owner).
 
 Every other endpoint needs `Authorization: Bearer <token>`. `staff_session` rejects an
 invalid or expired token, an unknown or inactive user, or a user whose tenant differs
-from the token. Passwords must be at least 8 characters. `POST /auth/password` changes
+from the token. Passwords must be at least 12 characters (older, shorter ones still
+work until changed). Failed sign-ins are limited (`app.login_limits`, table
+`login_throttle`, migration 0024): 5 wrong passwords for one spa code + email within 15
+minutes pause that account for 15 minutes, counted the same for emails with no account;
+20 failures from one network address pause that address. The API answers 429 with
+`Retry-After`. A successful sign-in clears the account's count. Keys are HMACs, so the
+table holds no emails or addresses. `POST /auth/password` changes
 your own password.
 
 The frontend keeps the token in `localStorage` (`banahaw.token`) and signs out on a 401.

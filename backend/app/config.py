@@ -9,7 +9,12 @@ class Settings(BaseSettings):
 
     # "production" turns on the safety checks below. Render sets it in render.yaml.
     environment: str = "development"
+    # The API's own login. In production this is the limited banahaw_app login, which
+    # cannot bypass row-level security (docs/deploy.md, "Separate database logins").
     database_url: str = "postgresql+psycopg://banahaw:banahaw@localhost:5432/banahaw"
+    # The database owner, used only for migrations and the command-line tools (creating a
+    # spa, loading a menu, the demo). Empty: the same as database_url.
+    owner_database_url: str = ""
     slot_step_min: int = 15
     # Set a long random value in production (e.g. `openssl rand -hex 32`).
     jwt_secret: str = DEV_JWT_SECRET
@@ -31,15 +36,21 @@ class Settings(BaseSettings):
     r2_secret_access_key: str = ""
     r2_bucket: str = ""
 
-    @field_validator("database_url")
+    @field_validator("database_url", "owner_database_url")
     @classmethod
     def use_psycopg_driver(cls, url: str) -> str:
         """Accept the plain connection string Neon and Render show
         (postgres://... or postgresql://...) and use the psycopg 3 driver for it."""
+        if not url:
+            return url
         for prefix in ("postgres://", "postgresql://"):
             if url.startswith(prefix):
                 return "postgresql+psycopg://" + url[len(prefix) :]
         return url
+
+    @property
+    def owner_url(self) -> str:
+        return self.owner_database_url or self.database_url
 
     @property
     def is_production(self) -> bool:
