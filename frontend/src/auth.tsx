@@ -7,7 +7,7 @@ import { loadOutbox, setOutboxUser } from './offline/outbox'
 import { setAttachmentUser } from './attachments/queue'
 import { forgetPacks, keepPackFresh } from './offline/pack'
 import type { BranchRef, Me } from './api'
-import { businessDayOf, businessToday } from './time'
+import { addDays, businessDayOf, businessToday } from './time'
 
 interface AuthState {
   me: Me | null
@@ -139,12 +139,16 @@ export function useBusinessDay() {
   const { branch } = useAuth()
   const tz = branch?.timezone ?? 'Asia/Manila'
   const dayStart = branch?.day_starts_at ?? '00:00'
+  const aheadDays = branch?.book_ahead_days ?? 7
   return useMemo(
     () => ({
       dayStart,
       today: () => businessToday(tz, dayStart),
       dayOf: (iso: string) => businessDayOf(iso, tz, dayStart),
+      /** How many days ahead the desk can book, and the last date it can book. */
+      aheadDays,
+      lastBookable: () => addDays(businessToday(tz, dayStart), aheadDays),
     }),
-    [tz, dayStart],
+    [tz, dayStart, aheadDays],
   )
 }

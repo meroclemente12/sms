@@ -118,6 +118,7 @@ class PackBranch(BaseModel):
     closes_at: Any
     day_starts_at: Any
     auto_fix_clashes: bool
+    book_ahead_days: int
 
 
 class PackBed(BaseModel):
@@ -251,6 +252,7 @@ def offline_pack(ctx: DeskSession, branch_id: uuid.UUID, days: int = 7) -> Offli
             closes_at=branch.closes_at,
             day_starts_at=branch.day_starts_at,
             auto_fix_clashes=branch.auto_fix_clashes,
+            book_ahead_days=branch.book_ahead_days,
         ),
         services=list_services(ctx),
         prices=list_prices(ctx, branch_id),

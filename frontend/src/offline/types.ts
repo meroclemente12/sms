@@ -50,6 +50,8 @@ export interface OfflinePack {
     closes_at: string
     day_starts_at: string
     auto_fix_clashes: boolean
+    /** Missing in a pack saved before the booking window existed. */
+    book_ahead_days?: number
   }
   services: Service[]
   prices: Price[]

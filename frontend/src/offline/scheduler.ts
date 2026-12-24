@@ -27,6 +27,19 @@ export interface Ctx {
   excludeBookingId?: string | null
 }
 
+/** The booking window (app.scheduling.check_book_ahead): from today up to the branch's
+ * days ahead. `fromDay`: the day a booking being moved is on now; it may stay there. */
+export function checkBookAhead(pack: OfflinePack, day: string, fromDay?: string | null): void {
+  if (fromDay && day === fromDay) return
+  const { timezone, day_starts_at } = pack.branch
+  const n = pack.branch.book_ahead_days ?? 7
+  const last = addDays(businessToday(timezone, day_starts_at), n)
+  if (day > last) {
+    const ahead = n === 0 ? 'today only' : `up to ${n} day${n === 1 ? '' : 's'} ahead`
+    throw new NotAvailable(`Bookings can be made ${ahead}: the last day is ${last}`)
+  }
+}
+
 function gap(a: string, b: string): number {
   return (((minutesOf(b) - minutesOf(a)) % 1440) + 1440) % 1440
 }

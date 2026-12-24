@@ -136,6 +136,8 @@ export interface BranchRef {
   timezone: string
   /** When the business day starts ("06:00:00"); before it, it is still the day before. */
   day_starts_at: string
+  /** The desk books from today up to this many days ahead. */
+  book_ahead_days: number
 }
 
 export interface Me {
@@ -159,6 +161,8 @@ export interface Branch {
   active: boolean
   /** Offline booking clashes are fixed by the server when it safely can. */
   auto_fix_clashes: boolean
+  /** The desk books from today up to this many days ahead (0 = today only). */
+  book_ahead_days: number
 }
 
 export interface BedType {

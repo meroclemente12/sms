@@ -177,6 +177,8 @@ class Branch(TimestampMixin, Base):
     # A booking made offline that clashes when it syncs: move it to another free therapist
     # or bed at the same time by itself, when the guest did not ask for a therapist.
     auto_fix_clashes: Mapped[bool] = mapped_column(Boolean, default=False)
+    # The desk books from today up to this many days ahead (business dates).
+    book_ahead_days: Mapped[int] = mapped_column(Integer, default=7)
     # What a membership costs at this branch. Empty = memberships are not sold here.
     membership_fee: Mapped[Decimal | None] = mapped_column(Numeric(10, 2))
 

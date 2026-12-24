@@ -20,6 +20,7 @@ function BranchForm({ initial, onDone }: { initial?: Branch; onDone: () => void 
   const [dayStarts, setDayStarts] = useState(initial?.day_starts_at.slice(0, 5) ?? '')
   const [active, setActive] = useState(initial?.active ?? true)
   const [autoFix, setAutoFix] = useState(initial?.auto_fix_clashes ?? false)
+  const [ahead, setAhead] = useState(initial?.book_ahead_days ?? 7)
   const { busy, error, run } = useAction()
   const { refresh } = useAuth()
 
@@ -35,6 +36,7 @@ function BranchForm({ initial, onDone }: { initial?: Branch; onDone: () => void 
       day_starts_at: dayStarts || null,
       active,
       auto_fix_clashes: autoFix,
+      book_ahead_days: ahead,
     }
     const ok = await run(() =>
       initial
@@ -66,6 +68,17 @@ function BranchForm({ initial, onDone }: { initial?: Branch; onDone: () => void 
         hint="Before this time, sales, payments, pay and the day board still count on the day the branch opened. Pick a time while the branch is closed, or leave empty to pick one automatically."
       >
         <input type="time" value={dayStarts} onChange={(e) => setDayStarts(e.target.value)} />
+      </Field>
+      <Field label="Book ahead (days)" hint="The desk can book from today up to this many days ahead. 0 = today only.">
+        <input
+          type="number"
+          className="narrow"
+          min={0}
+          max={365}
+          value={ahead}
+          onChange={(e) => setAhead(Number(e.target.value))}
+          required
+        />
       </Field>
       <label className="check">
         <input type="checkbox" checked={active} onChange={(e) => setActive(e.target.checked)} /> Active
@@ -149,6 +162,9 @@ function BranchesCard() {
                   {b.closes_at <= b.opens_at && (
                     <div className="muted small">Night counts on the opening day until {b.day_starts_at.slice(0, 5)}</div>
                   )}
+                  <div className="muted small">
+                    {b.book_ahead_days === 0 ? 'Books today only' : `Books up to ${b.book_ahead_days} days ahead`}
+                  </div>
                 </td>
                 <td>
                   <StatusPill active={b.active} />

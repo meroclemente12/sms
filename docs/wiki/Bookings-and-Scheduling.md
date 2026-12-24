@@ -156,6 +156,14 @@ the slot.
 Check-out is `POST /bookings/{id}/status/completed` with the payment lines in the body
 (see [[Payments and Discounts]]). Walk-ins are booked from now and checked in at once.
 
+## Booking window
+
+Each branch has `book_ahead_days` (Setup → Branches, default 7). A booking, a slot search
+or a move to another day must start on a business date from today up to today + that many
+days (`scheduling.check_book_ahead`; 0 = today only). Bookings already further out are kept
+and can still change time or therapist on their own day, or be brought nearer. The offline
+scheduler applies the same rule (`checkBookAhead` in `frontend/src/offline/scheduler.ts`).
+
 ## Home service
 
 A service flagged `services.home_service` is done at the client's place (Setup ›

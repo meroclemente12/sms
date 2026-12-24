@@ -23,7 +23,7 @@ import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from decimal import ROUND_DOWN, Decimal
 from itertools import combinations, product
 
@@ -90,6 +90,22 @@ class Pair:
 
 # The therapist's busy time of a booking item (service plus travel), kept by a trigger.
 SERVING = literal_column("booking_items.serving")
+
+
+def last_bookable_day(branch: Branch) -> date:
+    """The furthest business date the desk can book: today plus the branch's days ahead."""
+    return branch_today(branch) + timedelta(days=branch.book_ahead_days)
+
+
+def check_book_ahead(branch: Branch, starts_at: datetime) -> None:
+    """Refuse a start on a business date past the branch's booking window."""
+    last = last_bookable_day(branch)
+    if business_date(branch, starts_at) > last:
+        n = branch.book_ahead_days
+        ahead = "today only" if n == 0 else f"up to {n} day{'s' if n != 1 else ''} ahead"
+        raise ValueError(
+            f"Bookings can be made {ahead}: the last day is {last:%a} {last.day} {last:%b}"
+        )
 
 
 def _busy_overlaps(start: datetime, end: datetime):
@@ -958,6 +974,7 @@ def create_booking(
     variant = session.get(ServiceVariant, variant_id)
     if variant is None:
         raise NotAvailable("Unknown service")
+    check_book_ahead(session.get(Branch, branch_id), starts_at)
     service = variant.service
     kind = booking_type_for(service, len(guests), booking_type)
     check_guest_count(service, len(guests), kind)
@@ -1263,6 +1280,16 @@ def _with_layout(wish: GuestWish, lay: GuestWish, variant_id: uuid.UUID | None) 
 MOVABLE: tuple[str, ...] = (BookingStatus.booked, BookingStatus.confirmed, BookingStatus.checked_in)
 
 
+def _check_new_day(
+    session: Session, booking: Booking, old_start: datetime, starts_at: datetime
+) -> None:
+    """Moving to another day must stay inside the booking window. A booking already
+    further out (made before the limit) can still change time or therapist on its day."""
+    branch = session.get(Branch, booking.branch_id)
+    if business_date(branch, starts_at) != business_date(branch, old_start):
+        check_book_ahead(branch, starts_at)
+
+
 def reschedule(
     session: Session,
     booking: Booking,
@@ -1281,6 +1308,7 @@ def reschedule(
     items = list(booking.items)
     old_start, lay = layout(session, items)
     old_variants = [w.variant_id for w in lay]
+    _check_new_day(session, booking, old_start, starts_at)
     if variant_id is not None:
         new = _variant(session, variant_id)
         old_services = {session.get(ServiceVariant, v).service_id for v in old_variants}
@@ -1405,6 +1433,7 @@ def resolve_conflict(
         raise ValueError("This booking has no clash to fix")
     items = list(booking.items)
     old_start, lay = layout(session, items)
+    _check_new_day(session, booking, old_start, starts_at)
     wishes = [_with_layout(w, g, None) for w, g in zip(wishes, lay, strict=True)]
     pairs = pick_pairs(
         session,

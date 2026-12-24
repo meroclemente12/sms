@@ -6,7 +6,7 @@ import { Drawer, ErrorNote, Field } from '../components/ui'
 import { useAction, useLoad } from '../components/hooks'
 import { useBusinessDay } from '../auth'
 import { createBooking } from '../offline/desk'
-import { longDayLabel, peso } from '../time'
+import { dayLabel, longDayLabel, peso } from '../time'
 import ClientPicker from './ClientPicker'
 import SlotPicker from './SlotPicker'
 import type { Names } from './SlotPicker'
@@ -235,6 +235,8 @@ export default function NewBooking({
   const guestCount = couple ? 2 : group ? size : 1
   const anyCount = Math.max(0, size - males - females)
   const isToday = day === business.today()
+  const lastBookable = business.lastBookable()
+  const tooFar = day > lastBookable
   // Guests of a Couple (not a couples service) or Multiple booking may each have their own service.
   const perGuest = (couple && !couplesService) || group
   const priceOf = (variant: string) => setup.data?.prices.find((p) => p.variant_id === variant)
@@ -698,11 +700,23 @@ export default function NewBooking({
             <h3>{start.walkIn ? 'Earliest free times' : 'When'}</h3>
             {!start.walkIn && (
               <Field label="Date">
-                <input type="date" value={day} onChange={(e) => setDay(e.target.value)} required />
+                <input
+                  type="date"
+                  value={day}
+                  max={lastBookable}
+                  onChange={(e) => setDay(e.target.value)}
+                  required
+                />
               </Field>
             )}
             {!start.walkIn && <p className="muted small">{longDayLabel(day)}</p>}
-            {variantId ? (
+            {!start.walkIn && tooFar && (
+              <p className="error small" role="alert">
+                Bookings can be made {business.aheadDays === 0 ? 'for today only' : `up to ${business.aheadDays} days ahead`}. The last day
+                is {dayLabel(lastBookable)}.
+              </p>
+            )}
+            {tooFar && !start.walkIn ? null : variantId ? (
               <SlotPicker
                 branchId={branchId}
                 tz={tz}
@@ -728,7 +742,7 @@ export default function NewBooking({
           </Field>
 
           <div className="form-actions sticky-actions">
-            <button className="primary" disabled={busy || !client || !slot || !channel || (isHome && !address.trim())}>
+            <button className="primary" disabled={busy || !client || !slot || !channel || (isHome && !address.trim()) || (!start.walkIn && tooFar)}>
               {start.walkIn ? 'Book and check in' : 'Book'}
               {group && ` ${size} guests`}
               {couple && ' couple'}

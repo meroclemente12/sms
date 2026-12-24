@@ -29,6 +29,7 @@ class BranchRef(BaseModel):
     name: str
     timezone: str
     day_starts_at: time
+    book_ahead_days: int
 
 
 class MeOut(BaseModel):
@@ -63,7 +64,13 @@ def _me(session, user: User) -> MeOut:
         tenant_id=user.tenant_id,
         tenant_name=tenant.name,
         branches=[
-            BranchRef(id=b.id, name=b.name, timezone=b.timezone, day_starts_at=b.day_starts_at)
+            BranchRef(
+                id=b.id,
+                name=b.name,
+                timezone=b.timezone,
+                day_starts_at=b.day_starts_at,
+                book_ahead_days=b.book_ahead_days,
+            )
             for b in session.scalars(q)
         ],
     )
