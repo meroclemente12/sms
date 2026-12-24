@@ -173,6 +173,12 @@ Services › "Home service", with `travel_min`, default 60). Such a booking:
 - can be one guest or Multiple (one therapist each), never Couple, never mixed with spa
   services, and never a walk-in. It can't be booked, moved or searched offline.
 
+On New Booking, **Home service** is a fourth booking type beside Single, Couple and
+Multiple (desk only, not a stored type). Choosing it lists only services flagged
+`home_service` (one-guest services), with a Guests count of 1 to 12; it is saved as
+`single` (1 guest) or `group` (2+). The other types list only spa services. It is hidden
+on Walk-in and when the branch offers no home service.
+
 The board shows travel as dashed bands before and after the block (Therapists view).
 
 ## Reservations without a service (time slot only)
