@@ -89,6 +89,12 @@ class BranchIn(BaseModel):
         default=None,
         description="Fix offline booking clashes by itself when it safely can. Empty = keep",
     )
+    book_ahead_days: int | None = Field(
+        default=None,
+        ge=0,
+        le=365,
+        description="The desk books from today up to this many days ahead. Empty = keep",
+    )
 
     @field_validator("timezone")
     @classmethod
@@ -110,10 +116,15 @@ class BranchOut(Out):
     day_starts_at: time
     active: bool
     auto_fix_clashes: bool
+    book_ahead_days: int
 
 
 def _apply_branch(branch: Branch, body: BranchIn) -> None:
-    _apply(branch, body, exclude={"day_starts_at", "auto_fix_clashes"})
+    _apply(branch, body, exclude={"day_starts_at", "auto_fix_clashes", "book_ahead_days"})
+    if body.book_ahead_days is not None:
+        branch.book_ahead_days = body.book_ahead_days
+    elif branch.book_ahead_days is None:
+        branch.book_ahead_days = 7
     if body.auto_fix_clashes is not None:
         branch.auto_fix_clashes = body.auto_fix_clashes
     elif branch.auto_fix_clashes is None:

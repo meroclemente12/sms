@@ -10,7 +10,7 @@ import { activeOps, enqueue, hasWaiting, newId } from './outbox'
 import { bookingFromView, overlayBooking } from './overlay'
 import { getPack } from './pack'
 import { boardsAround } from './local'
-import { bookingTypeFor, NotAvailable, pickPairs, timesFor } from './scheduler'
+import { bookingTypeFor, checkBookAhead, NotAvailable, pickPairs, timesFor } from './scheduler'
 import { isOffline } from './status'
 import type { GuestView, OfflinePack, OpKind, OpView } from './types'
 
@@ -163,6 +163,21 @@ export interface NewBookingIn {
   transport_fee?: string
 }
 
+/** Refuse a start past the branch's booking window (a moved booking may keep its day). */
+function inWindow(pack: OfflinePack, startsAt: string, fromStartsAt?: string) {
+  const { timezone, day_starts_at } = pack.branch
+  try {
+    checkBookAhead(
+      pack,
+      businessDayOf(startsAt, timezone, day_starts_at),
+      fromStartsAt ? businessDayOf(fromStartsAt, timezone, day_starts_at) : null,
+    )
+  } catch (e) {
+    if (e instanceof NotAvailable) throw new Error(e.message)
+    throw e
+  }
+}
+
 export function createBooking(json: NewBookingIn, client: Client): Promise<Booking> {
   const body = { id: newId(), ...json }
   return write(
@@ -171,6 +186,7 @@ export function createBooking(json: NewBookingIn, client: Client): Promise<Booki
       if (mixed(json.variant_id, json.guests)) throw new Error(MIXED_OFFLINE)
       if (json.address !== undefined) throw new Error('A home service booking needs the internet. Try again when it is back.')
       const pack = await needPack(json.branch_id)
+      inWindow(pack, json.starts_at)
       const t = timesFor(pack, json.variant_id, json.starts_at)
       const couples = t.service.guest_count === 2
       const kind = bookingTypeFor(t.service, json.guests.length, json.booking_type)
@@ -273,6 +289,7 @@ export function moveBooking(
         preferred_gender: json.guests[i]?.therapist_id ? null : it.preferred_gender,
       }))
       if (booking.home_service) throw new Error('Changing a home service needs the internet')
+      inWindow(pack, json.starts_at, booking.starts_at)
       const current = booking.items.map((i) => ({ therapist_id: i.therapist_id, bed_id: i.bed_id ?? '', room_id: i.room_id ?? '' }))
       const pairs = await pickOffline(booking.branch_id, variantId, json.starts_at, wishes, booking.id, booking.booking_type, current)
       const t = timesFor(pack, variantId, json.starts_at)

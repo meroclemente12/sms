@@ -7,7 +7,7 @@ import { getCached } from './cache'
 import { activeOps } from './outbox'
 import { overlay, overlayBooking, clientMatches } from './overlay'
 import { getPack } from './pack'
-import { findSlots, variantOf } from './scheduler'
+import { checkBookAhead, findSlots, NotAvailable, variantOf } from './scheduler'
 import { MIXED_OFFLINE, mixed } from './mixed'
 import type { Ctx } from './scheduler'
 
@@ -110,7 +110,20 @@ export async function localPost(path: string, json: unknown): Promise<unknown> {
     if (variantOf(pack, body.variant_id)?.service.home_service) throw new Error('Free times for a home service need the internet.')
     const tz = pack.branch.timezone
     const day = body.after ? businessDayOf(body.after, tz, pack.branch.day_starts_at) : (body.date ?? pack.business_today)
-    const ctx: Ctx = { pack, boards: await boardsAround(branchId, day), excludeBookingId: body.exclude_booking_id }
+    const boards = await boardsAround(branchId, day)
+    // A booking being moved may stay on its own day, even past the window.
+    const moving = [...boards.values()]
+      .flatMap((b) => b.items)
+      .filter((i) => body.exclude_booking_id && i.booking_id === body.exclude_booking_id)
+      .map((i) => i.starts_at)
+      .sort()[0]
+    try {
+      checkBookAhead(pack, day, moving ? businessDayOf(moving, tz, pack.branch.day_starts_at) : null)
+    } catch (e) {
+      if (e instanceof NotAvailable) throw new Error(e.message)
+      throw e
+    }
+    const ctx: Ctx = { pack, boards, excludeBookingId: body.exclude_booking_id }
     return findSlots(ctx, body.variant_id, body.guests, { day: body.date, after: body.after, limit: body.limit, bookingType: body.booking_type })
   }
   return undefined

@@ -48,6 +48,7 @@ from app.scheduling import (
     NotAvailable,
     Pair,
     SlotTaken,
+    check_book_ahead,
     create_booking,
     find_pairs,
     find_slots,
@@ -172,6 +173,13 @@ def slots(ctx: StaffSession, branch_id: uuid.UUID, body: SlotsIn) -> list[SlotOu
         day = body.date
     else:
         raise HTTPException(422, "Give a date or a start moment")
+    moving = _booking(db, staff, body.exclude_booking_id) if body.exclude_booking_id else None
+    # A booking already further out can still look for another time on its own day.
+    if moving is None or business_date(branch, min(i.starts_at for i in moving.items)) != day:
+        try:
+            check_book_ahead(branch, opening_hours(branch, day)[0])
+        except ValueError as e:
+            raise HTTPException(422, str(e)) from e
     opens, closes = opening_hours(branch, day)
     after = max(opens, body.after) if body.after else opens
     wishes = [g.wish() for g in body.guests]
@@ -190,7 +198,7 @@ def slots(ctx: StaffSession, branch_id: uuid.UUID, body: SlotsIn) -> list[SlotOu
 
     try:
         if body.exclude_booking_id:
-            with without_booking(db, _booking(db, staff, body.exclude_booking_id)):
+            with without_booking(db, moving):
                 found = search()
         else:
             found = search()

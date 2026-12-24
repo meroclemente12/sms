@@ -14,6 +14,7 @@ from sqlalchemy import delete
 from sqlalchemy.orm import Session
 
 from app import models as m
+from app import pay
 from app.api import setup as setup_api
 from app.api.main import app
 from app.security import hash_password
@@ -864,3 +865,40 @@ def test_time_slot_only_booking_needs_a_service_to_check_in(world):
         headers=h,
     )
     assert walk_in.status_code == 422
+
+
+def test_booking_window(world, monkeypatch):
+    monkeypatch.setattr(pay, "now", lambda: at(9))
+    a = world.a
+    owner = world.login("owner@banahaw.ph")
+    desk = world.login("desk@banahaw.ph")
+    me = world.client.get("/auth/me", headers=desk).json()
+    assert {b["book_ahead_days"] for b in me["branches"]} == {7}
+
+    body = {"variant_id": str(a.swedish60.id), "guests": [{}], "limit": 1}
+    late = world.client.post(
+        f"/branches/{a.branch.id}/slots", json={**body, "date": "2026-11-10"}, headers=desk
+    )
+    assert late.status_code == 422
+    assert "7 days ahead" in late.json()["detail"]
+
+    branch = world.client.get("/branches", headers=owner).json()
+    main = next(b for b in branch if b["id"] == str(a.branch.id))
+    assert main["book_ahead_days"] == 7
+    keep = {k: main[k] for k in ("name", "timezone", "opens_at", "closes_at")}
+    r = world.client.put(
+        f"/branches/{a.branch.id}", json={**keep, "book_ahead_days": 14}, headers=owner
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["book_ahead_days"] == 14
+    # Saving without the field keeps it.
+    r = world.client.put(f"/branches/{a.branch.id}", json=keep, headers=owner)
+    assert r.json()["book_ahead_days"] == 14
+    bad = world.client.put(
+        f"/branches/{a.branch.id}", json={**keep, "book_ahead_days": 400}, headers=owner
+    )
+    assert bad.status_code == 422
+    ok = world.client.post(
+        f"/branches/{a.branch.id}/slots", json={**body, "date": "2026-11-10"}, headers=desk
+    )
+    assert ok.status_code == 200, ok.text
