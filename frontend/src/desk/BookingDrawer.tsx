@@ -747,8 +747,16 @@ function eventText(e: BookingEvent, tz: string, names: Names, items: BookingItem
       .join(' and ')}`
   }
   if (e.event_type === 'booking.rescheduled') {
-    const to = p.to as { starts_at: string; therapists: string[]; beds?: string[]; variants?: string[] }
-    const from = p.from as { starts_at: string; therapists: string[]; beds?: string[]; variants?: string[] } | undefined
+    const to = p.to as { starts_at: string; therapists: string[]; beds?: string[]; variants?: string[]; starts?: string[] }
+    const from = p.from as { starts_at: string; therapists: string[]; beds?: string[]; variants?: string[]; starts?: string[] } | undefined
+    // Only some guests of a couple or group were moved (dragged one by one).
+    if (from?.starts && to.starts && from.starts.length === to.starts.length && to.starts.length > 1) {
+      const moved = to.starts.map((_, n) => n).filter((n) => Date.parse(to.starts![n]) !== Date.parse(from.starts![n]) || to.therapists[n] !== from.therapists[n])
+      if (moved.length && moved.length < to.starts.length)
+        return moved
+          .map((n) => `Moved guest ${n + 1} to ${clockIn(to.starts![n], tz)} with ${names.therapist(to.therapists[n])}`)
+          .join('; ')
+    }
     if (from && Date.parse(from.starts_at) === Date.parse(to.starts_at)) {
       const parts: string[] = []
       if (to.variants && from.variants && from.variants.join() !== to.variants.join()) {

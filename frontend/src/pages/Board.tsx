@@ -323,16 +323,22 @@ export default function Board() {
     const guest = view === 'therapists' ? { therapist_id: lane.id } : { bed_id: lane.id, therapist_id: d.item.therapist_id }
     const ok = await move.run(async () => {
       const b = await api<Booking>(`/bookings/${d.item.booking_id}`)
-      // The dragged guest goes where it was dropped; the others move with the booking
-      // (keeping their therapist and bed when still free), each keeping their own start.
+      // Only the dragged guest moves (a guest of a couple or group too); the others keep
+      // their time, therapist and bed. The booking starts with whoever starts first.
       const idx = Math.max(0, b.items.findIndex((it) => it.id === d.item.id))
-      const offset = Date.parse(b.items[idx].starts_at) - Date.parse(b.starts_at)
+      const starts = b.items.map((it, i) => (i === idx ? Date.parse(startsAt) : Date.parse(it.starts_at)))
+      const first = Math.min(...starts)
+      const offset = (i: number) => Math.round((starts[i] - first) / 60000)
       return moveBooking(b, {
-        starts_at: new Date(Date.parse(startsAt) - offset).toISOString(),
-        guests: b.items.map((_, i) => (i === idx ? guest : {})),
+        starts_at: new Date(first).toISOString(),
+        guests: b.items.map((it, i) =>
+          i === idx
+            ? { ...guest, offset_min: offset(i) }
+            : { therapist_id: it.therapist_id, bed_id: it.bed_id, offset_min: offset(i) },
+        ),
       })
     })
-    if (ok) setFlash(`Moved ${d.item.client_name} to ${clockIn(startsAt, tz)} with ${view === 'therapists' ? lane.title : names.therapist(d.item.therapist_id)}`)
+    if (ok) setFlash(`Moved ${d.item.guest_name ?? d.item.client_name} to ${clockIn(startsAt, tz)} with ${view === 'therapists' ? lane.title : names.therapist(d.item.therapist_id)}`)
     void reload()
   }
 
@@ -634,8 +640,8 @@ function BookingBlock({
   onDragStart: (e: DragEvent<HTMLButtonElement>, item: BoardItem) => void
   onDragEnd: () => void
 }) {
-  // Couple and group bookings move from the details panel so every guest stays together.
-  const draggable = (item.status === 'booked' || item.status === 'confirmed') && item.guest_count === 1
+  // Each guest is dragged on its own, a guest of a couple or group too.
+  const draggable = item.status === 'booked' || item.status === 'confirmed'
   const who = item.guest_name ? `${item.guest_name} (with ${item.client_name})` : item.client_name
   return (
     <>

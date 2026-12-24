@@ -55,7 +55,8 @@ Menus and routes are hidden by role, but the API enforces every rule; see
 
 `src/pages/Board.tsx`: one column per therapist (or per bed), bookings coloured by
 status, hatched off-shift time, clock-in switches. Click an empty time to book, drag to
-move, click to open the booking panel. Refreshes every 20 seconds (`REFRESH_MS`).
+move, click to open the booking panel. Each guest of a Couple or Multiple booking is dragged
+on its own (new time and/or therapist or bed); the other guests stay where they are. Refreshes every 20 seconds (`REFRESH_MS`).
 
 Keyboard shortcuts (ignored while typing, with modifier keys, or while a dialog is open):
 

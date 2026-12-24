@@ -13,7 +13,7 @@ Code: `backend/app/scheduling.py` (availability engine, create, reschedule),
   is the service time widened by the buffers.
 - Every booking has a **type** (`bookings.booking_type`, chosen on New Booking):
   - **single**: one guest;
-  - **couple**: two guests side by side, two therapists, same start and end, only in one
+  - **couple**: two guests side by side, two therapists, only in one
     couples room or a linked room pair joined into one (never two unrelated rooms; the
     server refuses it). Works with any service: on a one-guest service each guest pays
     the menu price; a **couples service** (`guest_count = 2`) is always a couple and its
@@ -31,8 +31,11 @@ Code: `backend/app/scheduling.py` (availability engine, create, reschedule),
 - **Per-guest service and start time**: in a Multiple booking each guest after the first
   can have their own service (`variant_id` on the guest) and start later (`offset_min`,
   minutes after the booking's start, up to 12 h; the screen offers up to 3 h). A Couple
-  (not a couples service) can mix services too, but both start together and the services
-  must use the same bed type. A couples service is never mixed. Each guest pays their own
+  (not a couples service) can mix services too (same bed type). Couple guests may also
+  start at different times (dragged one by one on the board); both beds are then held
+  from the first start to the last end plus cleanup (`hold_room`), so the room stays theirs.
+  When moving, an empty `offset_min` keeps the guest's current offset; 0 means "starts
+  with the booking". A couples service is never mixed. Each guest pays their own
   service's price (member price for the client who booked, as before). Two guests of the
   same group share a therapist or bed only if their times do not overlap.
   `plan_guests` turns wishes into one `GuestPlan` (option + window) per guest; `layout`
