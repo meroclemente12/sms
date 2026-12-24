@@ -17,7 +17,11 @@ services:
       - key: ENVIRONMENT
         value: production
       # Neon > Connect > connection string with "Connection pooling" turned OFF.
+      # The API's own login: banahaw_app, not the owner (docs/deploy.md, step 7).
       - key: DATABASE_URL
+        sync: false
+      # The owner login (neondb_owner), for migrations and the command-line tools only.
+      - key: OWNER_DATABASE_URL
         sync: false
       # The Cloudflare Pages address, e.g. https://banahaw.pages.dev
       - key: CORS_ORIGINS

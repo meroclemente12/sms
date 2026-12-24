@@ -1,7 +1,7 @@
 # Database migrations
 
 Migrations use **Alembic** (`backend/alembic/`, `backend/alembic.ini`). `alembic/env.py`
-takes the URL from `app.config.settings.database_url` and uses `app.models.Base.metadata`
+takes the URL from `app.config.settings.owner_url` (`OWNER_DATABASE_URL`, else `DATABASE_URL`) and uses `app.models.Base.metadata`
 for autogenerate. Revision ids are short numbers (`"0001"`, `"0002"`, ...), one linear
 chain.
 
@@ -40,6 +40,8 @@ backup prints the restored `alembic_version`, see [[Deployment]].
 | 0021 | `0021_deposits.py` | `payments.deposit`, `refunded_at`, `refunded_by`; `fund_transactions.payment_id` (deposit refunds, see [[Payments and Discounts]]) |
 | 0022 | `0022_home_service.py` | `services.home_service`, `travel_min`; `bookings.address`, `transport_fee`; `clients.address`; `booking_items.bed_id` nullable + `travel_min`; `serving` now kept by a trigger (includes travel) |
 | 0023 | `0023_book_ahead.py` | `branches.book_ahead_days` (default 7, 0-365): how far ahead the desk can book |
+| 0024 | `0024_login_limits.py` | `login_throttle`: failed sign-in counters per account and per address (no spa data, no RLS) |
+| 0025 | `0025_limit_app_role.py` | `alembic_version` and `tenants` read-only for `banahaw_app` |
 
 ## Writing a new migration
 

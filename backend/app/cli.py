@@ -33,7 +33,7 @@ import uuid
 from sqlalchemy import select
 
 from app.api.setup import DEFAULT_CHANNELS
-from app.db import SessionLocal, set_tenant
+from app.db import OwnerSessionLocal, set_tenant
 from app.models import BookingChannel, Tenant, User, UserRole
 from app.security import hash_password
 
@@ -44,7 +44,7 @@ def create_tenant(name: str, slug: str, admin_email: str, admin_name: str, passw
     slug = slug.lower()
     if not SLUG.match(slug):
         raise ValueError("Slug must be 3-63 lowercase letters, digits or hyphens")
-    with SessionLocal() as session, session.begin():
+    with OwnerSessionLocal() as session, session.begin():
         if session.scalar(select(Tenant.id).where(Tenant.slug == slug)):
             raise ValueError(f"A spa with the code '{slug}' already exists")
         tenant = Tenant(id=uuid.uuid4(), name=name, slug=slug)
@@ -77,7 +77,7 @@ def clean_uploads(older_than_hours: int = 24) -> int:
 
     cutoff = datetime.now(UTC) - timedelta(hours=older_than_hours)
     store = get_storage()
-    with SessionLocal() as session, session.begin():
+    with OwnerSessionLocal() as session, session.begin():
         stale = list(
             session.scalars(
                 select(Attachment).where(
@@ -153,7 +153,7 @@ def _import_menu(args: argparse.Namespace) -> int:
     if items is None:
         print(f"Error: no menu '{args.menu}'. Menus: {', '.join(MENUS)}", file=sys.stderr)
         return 1
-    with SessionLocal() as session, session.begin():
+    with OwnerSessionLocal() as session, session.begin():
         tenant_id = session.scalar(select(Tenant.id).where(Tenant.slug == args.spa.lower()))
         if tenant_id is None:
             print(f"Error: no spa with the code '{args.spa}'", file=sys.stderr)
