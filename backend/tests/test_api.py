@@ -140,7 +140,7 @@ def test_admin_manages_users(world):
         "email": "New.Desk@banahaw.ph",
         "name": "New Desk",
         "role": "front_desk",
-        "password": "welcome-123",
+        "password": "welcome-12345",
         "branch_ids": [str(world.north.id)],
     }
     r = world.client.post("/users", headers=h, json=body)
@@ -148,7 +148,7 @@ def test_admin_manages_users(world):
     assert r.json()["email"] == "new.desk@banahaw.ph"
     assert world.client.post("/users", headers=h, json=body).status_code == 409
     me = world.client.get(
-        "/auth/me", headers=world.login("new.desk@banahaw.ph", password="welcome-123")
+        "/auth/me", headers=world.login("new.desk@banahaw.ph", password="welcome-12345")
     ).json()
     assert [b["name"] for b in me["branches"]] == ["North"]
     users = world.client.get("/users", headers=h).json()

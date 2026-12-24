@@ -57,14 +57,14 @@ function UserForm({ initial, branches, onDone }: { initial?: StaffUser; branches
           ))}
         </select>
       </Field>
-      <Field label={initial ? 'New password' : 'Password'} hint={initial ? 'Leave empty to keep the current one' : 'At least 8 characters'}>
+      <Field label={initial ? 'New password' : 'Password'} hint={initial ? 'Leave empty to keep the current one' : 'At least 12 characters'}>
         <input
           type="password"
           value={password}
           onChange={(e) => setPassword(e.target.value)}
           autoComplete="new-password"
           required={!initial}
-          minLength={8}
+          minLength={12}
         />
       </Field>
       <label className="check">

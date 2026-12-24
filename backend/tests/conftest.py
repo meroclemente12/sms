@@ -159,3 +159,13 @@ def spa(session) -> Spa:
 
 def new_id() -> uuid.UUID:
     return uuid.uuid4()
+
+
+@pytest.fixture(autouse=True)
+def _fresh_login_limits(request):
+    """Failed sign-ins are counted across requests (app.login_limits); start each test
+    with none, so one test's wrong passwords do not pause sign-in in the next."""
+    if "engine" in request.fixturenames:
+        with request.getfixturevalue("engine").begin() as conn:
+            conn.execute(text("DELETE FROM login_throttle"))
+    yield

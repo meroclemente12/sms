@@ -5,11 +5,12 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, time
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, HTTPException, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 
+from app import login_limits
 from app.api.deps import AdminSession, StaffSession
 from app.db import SessionLocal, set_tenant, use_app_role
 from app.models import Branch, Tenant, User, UserBranch, UserRole
@@ -77,30 +78,43 @@ def _me(session, user: User) -> MeOut:
 
 
 @router.post("/auth/login", response_model=LoginOut)
-def login(body: LoginIn) -> LoginOut:
+def login(body: LoginIn, request: Request) -> LoginOut:
     bad = HTTPException(status.HTTP_401_UNAUTHORIZED, "Spa code, email or password is wrong")
+    acct = login_limits.account_key(body.spa, body.email)
+    addr = login_limits.address_key(request.client.host if request.client else None)
+    if (wait := login_limits.locked_minutes(acct, addr)) is not None:
+        burn_verify_time(body.password)
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            f"Too many wrong sign-ins. Try again in {wait} minute{'s' if wait > 1 else ''}, "
+            "or ask an admin to reset the password.",
+            headers={"Retry-After": str(wait * 60)},
+        )
+    result: LoginOut | None = None
     with SessionLocal() as session, session.begin():
         use_app_role(session)
         tenant_id = session.scalar(
             text("SELECT tenant_id_for_slug(:slug)"), {"slug": body.spa.strip()}
         )
-        if tenant_id is None:
-            burn_verify_time(body.password)
-            raise bad
-        set_tenant(session, tenant_id)
-        user = session.scalar(
-            select(User).where(
-                User.tenant_id == tenant_id,
-                func.lower(User.email) == body.email.strip().lower(),
+        user = None
+        if tenant_id is not None:
+            set_tenant(session, tenant_id)
+            user = session.scalar(
+                select(User).where(
+                    User.tenant_id == tenant_id,
+                    func.lower(User.email) == body.email.strip().lower(),
+                )
             )
-        )
         if user is None:
             burn_verify_time(body.password)
-            raise bad
-        if not verify_password(user.password_hash, body.password) or not user.active:
-            raise bad
-        token, expires = issue_token(user.id, tenant_id)
-        return LoginOut(access_token=token, expires_at=expires, user=_me(session, user))
+        elif verify_password(user.password_hash, body.password) and user.active:
+            token, expires = issue_token(user.id, tenant_id)
+            result = LoginOut(access_token=token, expires_at=expires, user=_me(session, user))
+    if result is None:
+        login_limits.record_failure(acct, addr)
+        raise bad
+    login_limits.clear(acct)
+    return result
 
 
 @router.get("/auth/me", response_model=MeOut)

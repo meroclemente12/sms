@@ -14,7 +14,7 @@ from app.config import settings
 
 _hasher = PasswordHasher()
 _ALGO = "HS256"
-MIN_PASSWORD_LENGTH = 8
+MIN_PASSWORD_LENGTH = 12
 
 
 def hash_password(password: str) -> str:
